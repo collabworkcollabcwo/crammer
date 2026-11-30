@@ -297,7 +297,8 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
         // dragging the chart/price axis switches auto-scale off — without this, a new coin
         // (say SOL at 70 after BTC at 58,000) would be drawn far off-screen
         s.candles.priceScale().applyOptions({ autoScale: true });
-        chart.timeScale().fitContent();
+        // (no fitContent() here: showing everything for a moment counts as "scrolled to the left edge"
+        // and made every chart download 1000 older candles right after opening)
         const n = cs.length;
         chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 160), to: n + 6 });
         setLoading(false);
@@ -382,9 +383,21 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
             return;
           }
           const range = chart.timeScale().getVisibleLogicalRange();
-          data.candles = [...older, ...data.candles];
-          redrawAll();
+          const prev = data.candles;
+          data.candles = [...older.filter((c) => c.time < prev[0].time), ...prev];
+          try {
+            redrawAll();
+          } catch {
+            // never leave the chart half-updated: put back what was showing and stop asking for more
+            data.candles = prev;
+            exhausted = true;
+            redrawAll();
+            return;
+          }
           if (range) chart.timeScale().setVisibleLogicalRange({ from: range.from + older.length, to: range.to + older.length });
+        })
+        .catch(() => {
+          /* older history is optional — try again on the next scroll */
         })
         .finally(() => {
           loadingOlder = false;

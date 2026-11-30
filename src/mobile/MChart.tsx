@@ -332,8 +332,17 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
             return;
           }
           const range = chart.timeScale().getVisibleLogicalRange();
-          data.candles = [...older, ...data.candles];
-          redrawAll();
+          const prev = data.candles;
+          data.candles = [...older.filter((c) => c.time < prev[0].time), ...prev];
+          try {
+            redrawAll();
+          } catch {
+            // never leave the chart half-updated: put back what was showing and stop asking for more
+            data.candles = prev;
+            exhausted = true;
+            redrawAll();
+            return;
+          }
           if (range) chart.timeScale().setVisibleLogicalRange({ from: range.from + older.length, to: range.to + older.length });
         })
         .catch(() => {

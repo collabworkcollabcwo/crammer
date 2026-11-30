@@ -5,7 +5,7 @@
  * per coin, seeded from klines: 1m bars for the last 20 minutes and 5m bars for the last ~4 hours.
  * Prices are then extended with a live sample every 15 seconds from the ticker stream; volumes are
  * refreshed from klines once a minute while a volume view is open.
- * Loading starts the first time a short window is actually requested.
+ * Loading starts with the app (ensureChanges), so switching a map to 5m / 1H / 4H is instant.
  */
 import { market, type Ticker } from './market';
 import { MOVER_MIN_VOL, NOT_MOVERS } from './movers';
@@ -42,7 +42,7 @@ export const useChangesProgress = () => useStore(changesStore, (s) => s);
 
 const KEEP_MS = 4 * 3_600_000 + 20 * 60_000;
 const SAMPLE_MS = 15_000;
-const BATCH = 16;
+const BATCH = 40; // Binance serves these over one multiplexed connection, so wide batches are cheap
 
 function priceAt(s: Series, t: number): number | null {
   if (!s.t.length || s.t[0] > t) return null;
@@ -123,7 +123,6 @@ async function inBatches(coins: Coin[], job: (c: Coin) => Promise<void>, onBatch
     const ok = results.filter((r) => r.status === 'fulfilled').length;
     onBatch(ok);
     if (ok === 0) break;
-    await new Promise((r) => setTimeout(r, 120));
   }
 }
 
@@ -170,7 +169,7 @@ export function ensureChanges() {
   const retry = setInterval(() => {
     if (series.size || busy) clearInterval(retry);
     else backfill();
-  }, 2500);
+  }, 400);
 }
 
 let refreshing = false;

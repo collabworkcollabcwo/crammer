@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CHANGE_CAP, CHANGE_TF_LABEL, CHANGE_TFS, changePct, ensureChanges, keepVolumesFresh, useChangesProgress, volumeOver, type ChangeTf } from '../lib/changes';
+import { EMA_COINS, EMA_TF_LABEL, EMA_TFS, emaCoins, emaGap, useEmaProgress, watchEma, type EmaTf } from '../lib/emaScan';
 import { fmtPct, fmtPrice, fmtUsd } from '../lib/format';
 import { mix, useSize } from '../lib/hooks';
 import { liqTotals, market } from '../lib/market';
@@ -15,15 +16,19 @@ import { setWinProps, showChart, type Win } from './workspace';
  * One heatmap, always squares. The view decides which coins and what a square's size means;
  * the timeframe (bottom bar) decides the window everything is measured over.
  */
-type View = 'gainers' | 'losers' | 'volume' | 'mcap' | 'liqs';
+type View = 'gainers' | 'losers' | 'volume' | 'mcap' | 'liqs' | 'ema';
 const VIEWS: { id: View; label: string; title: string; name: string }[] = [
   { id: 'gainers', label: 'GAINERS', title: 'Top gainers over the timeframe — bigger square = bigger move', name: 'Top gainers' },
   { id: 'losers', label: 'LOSERS', title: 'Top losers over the timeframe — bigger square = bigger drop', name: 'Top losers' },
   { id: 'volume', label: 'VOLUME', title: 'Most traded coins over the timeframe — bigger square = more money traded', name: 'Volume · money traded' },
   { id: 'mcap', label: 'TOP COINS', title: 'The 50 biggest coins by market cap — bigger square = bigger market cap', name: 'Top coins · by market cap' },
   { id: 'liqs', label: 'LIQUIDATIONS', title: 'Liquidations on your coins over the timeframe — bigger square = more liquidated', name: 'Liquidations' },
+  { id: 'ema', label: '200 EMA', title: 'Top coins whose price is closest to their 200 EMA on the chosen chart timeframe — bigger square = closer', name: 'Near 200 EMA' },
 ];
 const TF_KEY = 'term.maptf.v1';
+const EMA_TF_KEY = 'term.mapematf.v1';
+/** distance from the EMA (in %) that gets the full color */
+const EMA_CAP = 3;
 
 /* The order of the view buttons is the user's: they drag a button to where they want it. */
 const ORDER_KEY = 'term.mapviews.v1';
@@ -70,26 +75,45 @@ export function HeatmapWindow({ win, focused }: { win: Win; focused: boolean }) 
     localStorage.setItem(TF_KEY, t);
     setTfState(t);
   };
+  // the 200 EMA view has its own timeframes: the chart timeframe the EMA is taken from
+  const [emaTf, setEmaTfState] = useState<EmaTf>(() => {
+    const saved = localStorage.getItem(EMA_TF_KEY) as EmaTf | null;
+    return saved && EMA_TFS.includes(saved) ? saved : '1h';
+  });
+  const setEmaTf = (t: EmaTf) => {
+    localStorage.setItem(EMA_TF_KEY, t);
+    setEmaTfState(t);
+  };
   const [bodyRef, size] = useSize<HTMLDivElement>();
   const [hover, setHover] = useState<Hover | null>(null);
 
   const toolbar = (
     <>
       <ViewTabs view={view} onPick={(v) => setWinProps(win.id, { tab: v })} />
-      <div className="seg map-tf" title="Timeframe: everything on the map is measured over this window">
-        {CHANGE_TFS.map((t) => (
-          <button key={t} className={tf === t ? 'on' : ''} onClick={() => setTf(t)}>
-            {CHANGE_TF_LABEL[t]}
-          </button>
-        ))}
-      </div>
+      {view === 'ema' ? (
+        <div className="seg map-tf" title="Chart timeframe the 200 EMA is taken from">
+          {EMA_TFS.map((t) => (
+            <button key={t} className={emaTf === t ? 'on' : ''} onClick={() => setEmaTf(t)}>
+              {EMA_TF_LABEL[t]}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <div className="seg map-tf" title="Timeframe: everything on the map is measured over this window">
+          {CHANGE_TFS.map((t) => (
+            <button key={t} className={tf === t ? 'on' : ''} onClick={() => setTf(t)}>
+              {CHANGE_TF_LABEL[t]}
+            </button>
+          ))}
+        </div>
+      )}
     </>
   );
 
   return (
-    <WindowFrame win={win} focused={focused} code="HM" title={`${VIEWS.find((v) => v.id === view)!.name} · ${CHANGE_TF_LABEL[tf]}`} toolbar={toolbar}>
+    <WindowFrame win={win} focused={focused} code="HM" title={`${VIEWS.find((v) => v.id === view)!.name} · ${view === 'ema' ? EMA_TF_LABEL[emaTf] : CHANGE_TF_LABEL[tf]}`} toolbar={toolbar}>
       <div className="hm hm-map" ref={bodyRef} onMouseLeave={() => setHover(null)}>
-        {size.w > 0 && <MarketMap w={size.w} h={size.h} view={view} tf={tf} setHover={setHover} />}
+        {size.w > 0 && <MarketMap w={size.w} h={size.h} view={view} tf={tf} emaTf={emaTf} setHover={setHover} />}
         {hover && (
           <div className="tip" style={{ left: Math.min(hover.x + 14, size.w - 210), top: Math.min(hover.y + 14, size.h - 160) }}>
             <div className="tip-title">{hover.title}</div>
@@ -248,7 +272,7 @@ function pctColor(pct: number, cap: number) {
 
 /* ---------------- the map ---------------- */
 
-function MarketMap({ w, h, view, tf, setHover }: { w: number; h: number; view: View; tf: ChangeTf; setHover: (h: Hover | null) => void }) {
+function MarketMap({ w, h, view, tf, emaTf, setHover }: { w: number; h: number; view: View; tf: ChangeTf; emaTf: EmaTf; setHover: (h: Hover | null) => void }) {
   const supply = useSupply();
   const tickers = useStore(market, (s) => s.tickers);
   const funding = useStore(market, (s) => s.funding);
@@ -256,13 +280,16 @@ function MarketMap({ w, h, view, tf, setHover }: { w: number; h: number; view: V
   const myCoins = useMyCoins();
   const crypto = useAllCoins();
   const progress = useChangesProgress();
+  const emaProgress = useEmaProgress();
+  const isEma = view === 'ema';
   const movers = view === 'gainers' || view === 'losers';
-  // movers and volume re-rank every 10s so the map follows the market; market cap barely changes
-  const slot = Math.floor(Date.now() / (view === 'mcap' ? 30_000 : 10_000));
+  // movers and volume re-rank every 2s so the map follows the market; market cap barely changes
+  const slot = Math.floor(Date.now() / (view === 'mcap' ? 30_000 : 2_000));
   const haveData = Object.keys(tickers).length > 0 && crypto.length > 3;
-  const tfName = CHANGE_TF_LABEL[tf];
+  const tfName = isEma ? EMA_TF_LABEL[emaTf] : CHANGE_TF_LABEL[tf];
   // a +200% day and a +3% five minutes both deserve the full green → the color range follows the window
-  const cap = tf === '24h' && !movers ? PCT_CAP_BIG : CHANGE_CAP[tf];
+  const cap = isEma ? EMA_CAP : tf === '24h' && !movers ? PCT_CAP_BIG : CHANGE_CAP[tf];
+  const gapOf = (c: Coin) => emaGap(c, emaTf, tickers[c]?.last);
 
   const pctOf = (c: Coin) => changePct(c, tf, tickers[c]);
   const volOf = (c: Coin) => volumeOver(c, tf, tickers[c]);
@@ -271,8 +298,10 @@ function MarketMap({ w, h, view, tf, setHover }: { w: number; h: number; view: V
 
   // short windows need our own price/volume history — start loading it the first time one is picked
   useEffect(() => {
-    if (tf !== '24h' && view !== 'liqs') ensureChanges();
+    if (tf !== '24h' && view !== 'liqs' && view !== 'ema') ensureChanges();
   }, [tf, view]);
+  // the 200 EMA of a timeframe is loaded, and rolled forward at each candle close, while its view is open
+  useEffect(() => (isEma ? watchEma(emaTf) : undefined), [isEma, emaTf]);
   // volumes are refreshed once a minute while a view that shows them is open
   useEffect(() => (view === 'volume' || view === 'mcap' ? keepVolumesFresh(tf) : undefined), [view, tf]);
 
@@ -292,6 +321,15 @@ function MarketMap({ w, h, view, tf, setHover }: { w: number; h: number; view: V
     } else if (view === 'mcap') {
       coins = topMovers('mcap', tickers, crypto, supply, TOP_COINS);
       sizeOf = (c) => Math.pow(capOf(c), 0.5);
+    } else if (view === 'ema') {
+      // the coins trading closest to their 200 EMA; the closer, the bigger
+      const dist = (c: Coin) => Math.abs(gapOf(c)?.pct ?? Infinity);
+      coins = emaCoins(emaTf)
+        .filter((c) => gapOf(c))
+        .sort((a, b) => dist(a) - dist(b))
+        .slice(0, TILES);
+      sizeOf = (c) => 1 / (dist(c) + 0.3);
+      floor = 0.1;
     } else {
       // liquidations are tracked for your coins
       coins = myCoins.filter((c) => liqOf(c).total > 0).sort((a, b) => liqOf(b).total - liqOf(a).total);
@@ -302,13 +340,14 @@ function MarketMap({ w, h, view, tf, setHover }: { w: number; h: number; view: V
     const items = coins.map((c) => ({ coin: c, value: Math.max(sizeOf(c), top * floor) })).sort((a, b) => b.value - a.value);
     return squarify(items, w, h - MAP_BAR);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [w, h, view, tf, slot, haveData, myCoins.join(','), crypto.length, Object.keys(supply).length > 0, progress.version, view === 'liqs' ? liqs.length : 0]);
+  }, [w, h, view, tf, emaTf, slot, haveData, myCoins.join(','), crypto.length, Object.keys(supply).length > 0, progress.version, emaProgress.version, view === 'liqs' ? liqs.length : 0]);
 
   if (!haveData) return <div className="empty">Loading market…</div>;
 
-  const loadingTf = tf !== '24h' && view !== 'liqs' && view !== 'mcap' && (progress.loading || progress.loaded === 0);
-  const emptyMsg =
-    view === 'liqs'
+  const loadingTf = !isEma && tf !== '24h' && view !== 'liqs' && view !== 'mcap' && (progress.loading || progress.loaded === 0);
+  const emptyMsg = isEma
+    ? `Working out the 200 EMA on the ${tfName} chart for the ${EMA_COINS} most traded coins… ${emaProgress.loaded}/${emaProgress.total || EMA_COINS}`
+    : view === 'liqs'
       ? `No liquidations on your coins in the last ${tfName}`
       : loadingTf
         ? `Loading ${tfName} data for every coin… ${progress.loaded}/${progress.total || '…'}`
@@ -318,6 +357,12 @@ function MarketMap({ w, h, view, tf, setHover }: { w: number; h: number; view: V
 
   // what the color means for one coin, as a signed value on the same ±cap scale
   const colorVal = (c: Coin): number | null => {
+    if (isEma) {
+      // the side is what matters (green above the EMA, red below); it only fades to grey right on the line
+      const g = gapOf(c);
+      if (!g) return null;
+      return Math.abs(g.pct) < 0.02 ? 0 : Math.sign(g.pct) * cap * (0.45 + 0.55 * Math.min(1, Math.abs(g.pct) / cap));
+    }
     if (view !== 'liqs') return pctOf(c);
     const l = liqOf(c);
     return l.total ? ((l.short - l.long) / l.total) * cap : 0; // shorts wiped → green, longs wiped → red
@@ -338,9 +383,16 @@ function MarketMap({ w, h, view, tf, setHover }: { w: number; h: number; view: V
           const big = r.w > 70 && r.h > 46;
           const fs = Math.max(9, Math.min(26, minSide / 4));
           const pctText = pct == null ? '…' : fmtPct(pct);
+          const gap = isEma ? gapOf(r.coin) : null;
           // the headline number under the coin name: what this view is about
-          const headline = view === 'volume' ? fmtUsd(vol?.usd) : view === 'mcap' ? fmtUsd(mc) : liq ? fmtUsd(liq.total) : pctText;
-          const second = view === 'volume' || view === 'mcap' ? pctText : liq ? `L ${fmtUsd(liq.long, 0)} · S ${fmtUsd(liq.short, 0)}` : fmtPrice(r.coin, t?.last);
+          const headline = gap ? fmtPct(gap.pct) : view === 'volume' ? fmtUsd(vol?.usd) : view === 'mcap' ? fmtUsd(mc) : liq ? fmtUsd(liq.total) : pctText;
+          const second = gap
+            ? `EMA ${fmtPrice(r.coin, gap.ema)}`
+            : view === 'volume' || view === 'mcap'
+              ? pctText
+              : liq
+                ? `L ${fmtUsd(liq.long, 0)} · S ${fmtUsd(liq.short, 0)}`
+                : fmtPrice(r.coin, t?.last);
           // top coins also say how much money was traded, wherever the square has room for one more line
           const headFs = Math.max(9, fs * 0.6);
           const volFs = Math.max(9, fs * 0.5);
@@ -354,13 +406,15 @@ function MarketMap({ w, h, view, tf, setHover }: { w: number; h: number; view: V
               key={r.coin}
               className="map-tile"
               style={{ left: r.x, top: r.y, width: Math.max(0, r.w - MAP_GAP), height: Math.max(0, r.h - MAP_GAP), background: cv == null ? '#262c35' : pctColor(cv, cap) }}
-              onClick={(e) => showChart(r.coin, undefined, e.shiftKey)}
+              onClick={(e) => showChart(r.coin, isEma ? emaTf : undefined, e.shiftKey)}
               onMouseMove={(e) => {
                 const box = (e.currentTarget.closest('.hm') as HTMLElement).getBoundingClientRect();
                 const f = funding[r.coin];
                 const d = t?.chgPct ?? 0;
                 const lines: Hover['lines'] = [{ k: 'Price', v: fmtPrice(r.coin, t?.last) }];
-                if (tf !== '24h') lines.push({ k: `${tfName} change`, v: pctText, cls: (pct ?? 0) >= 0 ? 'up' : 'down' });
+                if (gap) {
+                  lines.push({ k: `200 EMA · ${tfName} chart`, v: fmtPrice(r.coin, gap.ema) }, { k: gap.pct >= 0 ? 'Price above EMA by' : 'Price below EMA by', v: fmtPct(Math.abs(gap.pct), 2, false), cls: gap.pct >= 0 ? 'up' : 'down' });
+                } else if (tf !== '24h') lines.push({ k: `${tfName} change`, v: pctText, cls: (pct ?? 0) >= 0 ? 'up' : 'down' });
                 lines.push({ k: '24h change', v: fmtPct(d), cls: d >= 0 ? 'up' : 'down' });
                 if (liq) {
                   lines.push({ k: `Longs liquidated ${tfName}`, v: fmtUsd(liq.long), cls: 'down' }, { k: `Shorts liquidated ${tfName}`, v: fmtUsd(liq.short), cls: 'up' });
@@ -381,6 +435,7 @@ function MarketMap({ w, h, view, tf, setHover }: { w: number; h: number; view: V
                   {volText && <i style={{ fontSize: volFs }}>{volText}</i>}
                   {big && roomForSecond && <i style={{ fontSize: Math.max(9, fs * 0.45) }}>{second}</i>}
                   {big && r.h > 64 && movers && mc != null && <i style={{ fontSize: Math.max(9, fs * 0.42) }}>MC {fmtUsd(mc)}</i>}
+                  {big && r.h > 64 && isEma && <i style={{ fontSize: Math.max(9, fs * 0.42) }}>{fmtPrice(r.coin, t?.last)}</i>}
                 </div>
               )}
             </div>
@@ -388,8 +443,17 @@ function MarketMap({ w, h, view, tf, setHover }: { w: number; h: number; view: V
         })}
       </div>
       <div className="hm-legend map-legend">
-        <span className="muted">{tfName} color:</span>
-        {view === 'liqs' ? (
+        <span className="muted">{isEma ? 'price is' : `${tfName} color:`}</span>
+        {isEma ? (
+          <>
+            <span className="map-sw" style={{ background: pctColor(-cap, cap) }}>
+              below the EMA
+            </span>
+            <span className="map-sw" style={{ background: pctColor(cap, cap) }}>
+              above the EMA
+            </span>
+          </>
+        ) : view === 'liqs' ? (
           <>
             <span className="map-sw" style={{ background: pctColor(-cap, cap) }}>
               longs wiped
@@ -409,7 +473,8 @@ function MarketMap({ w, h, view, tf, setHover }: { w: number; h: number; view: V
         )}
         <span className="muted map-note">
           {loadingTf && rects.length > 0 ? `loading ${tfName} data ${progress.loaded}/${progress.total} · ` : ''}
-          square size = {movers ? 'size of the move' : view === 'volume' ? `money traded in ${tfName}` : view === 'mcap' ? `market cap · Vol = money traded in ${tfName}` : `liquidated in ${tfName}`} · click a square to chart it
+          {isEma ? `${EMA_COINS} most traded coins · % = distance from the 200 EMA on the ${tfName} chart · ` : ''}
+          square size = {isEma ? 'how close' : movers ? 'size of the move' : view === 'volume' ? `money traded in ${tfName}` : view === 'mcap' ? `market cap · Vol = money traded in ${tfName}` : `liquidated in ${tfName}`} · click a square to chart it
         </span>
       </div>
     </>

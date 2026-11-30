@@ -15,13 +15,14 @@
 import type { Candle } from './binance';
 import { INTERVAL_MS, type Interval } from './symbols';
 
-export const LOOKBACK: Record<Interval, number> = { '1s': 60, '1m': 240, '5m': 288, '15m': 96, '1h': 24, '4h': 42, '1d': 30, '1w': 12 };
+export const LOOKBACK: Record<Interval, number> = { '1s': 60, '1m': 240, '5m': 288, '15m': 96, '1h': 24, '2h': 24, '4h': 42, '1d': 30, '1w': 12 };
 export const LOOKBACK_LABEL: Record<Interval, string> = {
   '1s': 'prior 60s',
   '1m': 'prior 4h',
   '5m': 'prior 24h',
   '15m': 'prior 24h',
   '1h': 'prior 24h',
+  '2h': 'prior 48h',
   '4h': 'prior 7d',
   '1d': 'prior 30d',
   '1w': 'prior 12w',

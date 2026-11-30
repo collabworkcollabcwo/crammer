@@ -322,7 +322,12 @@ export function startMarket() {
   if (started) return;
   started = true;
   loadUniverse();
-  startMcap();
+  startMcap(() =>
+    coinsStore.get().all.flatMap((coin) => {
+      const t = market.get().tickers[coin];
+      return t ? [{ coin, price: t.last, vol: t.quoteVol24 }] : [];
+    }),
+  );
   restoreLiqs();
   seedTickers();
   startBinance();

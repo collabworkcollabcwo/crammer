@@ -15,7 +15,14 @@ export function alpha(hex: string, a: number) {
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
 }
 
-/** Local-time chart timestamps (lightweight-charts renders UTC). */
+/**
+ * Local-time chart timestamps (lightweight-charts renders UTC).
+ * The shift is one fixed number for the whole session. Following each timestamp's own daylight-saving
+ * rule looks more exact, but at the autumn clock change it maps two candles onto the same hour (or
+ * makes time run backwards on short timeframes) and the chart library rejects that data — the chart
+ * then stops updating. The only cost: candles from before the last clock change read one hour off on the axis.
+ */
+const TZ_SHIFT_MS = -new Date().getTimezoneOffset() * 60_000;
 export function toChartTime(ms: number) {
-  return Math.floor((ms - new Date(ms).getTimezoneOffset() * 60_000) / 1000);
+  return Math.floor((ms + TZ_SHIFT_MS) / 1000);
 }

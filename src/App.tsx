@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { CoinSearch } from './components/CoinSearch';
 import { CommandBar } from './components/CommandBar';
+import { ensureChanges } from './lib/changes';
 import { arrow, dirClass, fmtPct, fmtPrice, fmtUsd } from './lib/format';
 import { useNow } from './lib/hooks';
 import { liqTotals, market, startMarket, useTicker } from './lib/market';
@@ -18,6 +19,8 @@ import { WatchlistWindow } from './windows/WatchlistWindow';
 import { restoreWorkspace, showChart, setArea, workspace, type Win, type WinKind } from './windows/workspace';
 
 startMarket();
+// short-window history for every coin loads up front, so the heatmap's 5m / 15m / 1H / 4H are there the moment they're clicked
+ensureChanges();
 
 const RENDER: Record<WinKind, (p: { win: Win; focused: boolean }) => ReactElement> = {
   chart: ChartWindow,

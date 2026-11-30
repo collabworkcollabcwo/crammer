@@ -16,6 +16,56 @@ export const useSupply = () => useStore(mcapStore, (s) => s.supply);
 
 const PAGES = 2; // top 500 coins
 const REFRESH_MS = 30 * 60_000;
+/** CoinGecko answers at most this many tickers per lookup */
+const LOOKUP_CHUNK = 50;
+
+type Row = { symbol: string; name: string; circulating_supply: number | null; market_cap: number | null; current_price: number | null };
+const supplyOf = (r: Row) => r.circulating_supply || (r.market_cap && r.current_price ? r.market_cap / r.current_price : 0);
+
+/** What the exchange lists and at what price — handed in by the market module. */
+type Listed = () => { coin: Coin; price: number; vol: number }[];
+let listed: Listed = () => [];
+/** tickers already asked for and not found (or not matching) — don't ask again this session */
+const gaveUp = new Set<string>();
+
+/**
+ * Small coins (most top gainers) aren't in the top 500, so they'd show no market cap.
+ * Look those up by ticker, busiest first. A ticker can belong to several unrelated coins, so a
+ * result only counts when its price agrees with the price on the exchange.
+ */
+async function loadMissing() {
+  const have = mcapStore.get().supply;
+  const todo = listed()
+    .map((l) => ({ ...l, ...baseOf(l.coin) }))
+    .filter((l) => l.price > 0 && !(l.base in have) && !gaveUp.has(l.base) && /^[A-Z0-9]+$/.test(l.base))
+    .sort((a, b) => b.vol - a.vol);
+  for (let i = 0; i < todo.length; i += LOOKUP_CHUNK) {
+    const chunk = todo.slice(i, i + LOOKUP_CHUNK);
+    try {
+      const res = await fetch(`https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&include_tokens=top&symbols=${chunk.map((c) => c.base.toLowerCase()).join(',')}`);
+      if (!res.ok) return; // rate-limited — the rest is picked up on the next pass
+      const rows = (await res.json()) as Row[];
+      const supply: Record<string, number> = {};
+      const names: Record<string, string> = {};
+      for (const want of chunk) {
+        const r = rows.find((x) => x.symbol?.toUpperCase() === want.base);
+        const sup = r ? supplyOf(r) : 0;
+        const ratio = r?.current_price ? r.current_price / (want.price / want.mult) : 0;
+        if (r && sup > 0 && ratio > 0.6 && ratio < 1.6) {
+          supply[want.base] = sup;
+          names[want.base] = r.name;
+        } else gaveUp.add(want.base);
+      }
+      if (Object.keys(supply).length) {
+        setCoinNames(names);
+        mcapStore.set((s) => ({ supply: { ...s.supply, ...supply } }));
+      }
+    } catch {
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 7000)); // the free tier allows only a few calls a minute
+  }
+}
 
 async function load() {
   const supply: Record<string, number> = {};
@@ -24,12 +74,12 @@ async function load() {
     try {
       const res = await fetch(`https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=250&page=${page}`);
       if (!res.ok) break; // rate-limited — keep what we have and try again next refresh
-      const rows = (await res.json()) as { symbol: string; name: string; circulating_supply: number | null; market_cap: number | null; current_price: number | null }[];
+      const rows = (await res.json()) as Row[];
       for (const r of rows) {
         const sym = r.symbol?.toUpperCase();
         // the list is sorted by market cap, so on a ticker clash the biggest coin wins
         if (!sym || sym in supply) continue;
-        const sup = r.circulating_supply || (r.market_cap && r.current_price ? r.market_cap / r.current_price : 0);
+        const sup = supplyOf(r);
         if (sup > 0) {
           supply[sym] = sup;
           names[sym] = r.name;
@@ -44,14 +94,18 @@ async function load() {
     setCoinNames(names);
     mcapStore.set((s) => ({ supply: { ...s.supply, ...supply }, loaded: true }));
   }
+  await loadMissing();
 }
 
 let started = false;
-export function startMcap() {
+export function startMcap(listedCoins: Listed = () => []) {
   if (started) return;
   started = true;
+  listed = listedCoins;
   load();
   setInterval(load, REFRESH_MS);
+  // new listings and coins the first pass couldn't reach (prices not in yet, rate limit)
+  setInterval(() => mcapStore.get().loaded && loadMissing(), 3 * 60_000);
 }
 
 /** Binance quotes some small coins per 1000 / per million units (1000PEPE, 1MBABYDOGE). */

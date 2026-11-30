@@ -144,19 +144,20 @@ export async function loadUniverse() {
   }
 }
 
-export type Interval = '1s' | '1m' | '5m' | '15m' | '1h' | '4h' | '1d' | '1w';
-export const INTERVALS: Interval[] = ['1s', '1m', '5m', '15m', '1h', '4h', '1d', '1w'];
+export type Interval = '1s' | '1m' | '5m' | '15m' | '1h' | '2h' | '4h' | '1d' | '1w';
+export const INTERVALS: Interval[] = ['1s', '1m', '5m', '15m', '1h', '2h', '4h', '1d', '1w'];
 export const INTERVAL_MS: Record<Interval, number> = {
   '1s': 1_000,
   '1m': 60_000,
   '5m': 300_000,
   '15m': 900_000,
   '1h': 3_600_000,
+  '2h': 7_200_000,
   '4h': 14_400_000,
   '1d': 86_400_000,
   '1w': 604_800_000,
 };
-export const INTERVAL_LABEL: Record<Interval, string> = { '1s': '1s', '1m': '1m', '5m': '5m', '15m': '15m', '1h': '1H', '4h': '4H', '1d': '1D', '1w': '1W' };
+export const INTERVAL_LABEL: Record<Interval, string> = { '1s': '1s', '1m': '1m', '5m': '5m', '15m': '15m', '1h': '1H', '2h': '2H', '4h': '4H', '1d': '1D', '1w': '1W' };
 
 /** 1s candles only exist on Binance spot, not on USDⓈ-M futures. */
 export const isSpotInterval = (i: Interval) => i === '1s';
@@ -170,6 +171,7 @@ export function parseInterval(s: string): Interval | null {
     '5': '5m', '5m': '5m',
     '15': '15m', '15m': '15m',
     '60': '1h', '1h': '1h', h: '1h',
+    '120': '2h', '2h': '2h',
     '240': '4h', '4h': '4h',
     d: '1d', '1d': '1d',
     w: '1w', '1w': '1w',
