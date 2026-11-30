@@ -155,7 +155,9 @@ function startBinance() {
             const coin = binToCoin(d.s);
             if (!coin) continue;
             const prev = tickers[coin];
-            const last = +d.c;
+            // coins on screen get every trade (watchLive); this once-a-second summary must not set them back
+            const live = prev && liveTs[coin] && Date.now() - liveTs[coin] < 3000;
+            const last = live ? prev.last : +d.c;
             const open = +d.o;
             const tick: Ticker['tick'] = prev ? (last > prev.last ? 1 : last < prev.last ? -1 : prev.tick) : 0;
             tickers[coin] = { last, open24: open, high24: +d.h, low24: +d.l, chgPct: open ? ((last - open) / open) * 100 : 0, quoteVol24: +d.q, tick, ts: d.E };
@@ -185,6 +187,76 @@ function startBinance() {
   });
 }
 
+/* ---------------- every trade, for the coins on screen ---------------- */
+
+/**
+ * The all-market feed above only updates once a second (and arrives up to a second late). For the coins
+ * someone is looking at — the top bar and every open chart — the price follows Binance's trade stream,
+ * so it moves with every trade like on Binance itself.
+ */
+const liveWatch = new Map<Coin, number>();
+const liveTs: Record<string, number> = {};
+let liveStop: (() => void) | null = null;
+let liveFlush: ReturnType<typeof setInterval> | undefined;
+let liveKey = '';
+let liveTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Follow these coins trade by trade while the returned function hasn't been called. */
+export function watchLive(coins: Coin[]): () => void {
+  coins.forEach((c) => liveWatch.set(c, (liveWatch.get(c) ?? 0) + 1));
+  scheduleLive();
+  return () => {
+    coins.forEach((c) => {
+      const n = (liveWatch.get(c) ?? 1) - 1;
+      if (n > 0) liveWatch.set(c, n);
+      else liveWatch.delete(c);
+    });
+    scheduleLive();
+  };
+}
+function scheduleLive() {
+  clearTimeout(liveTimer);
+  liveTimer = setTimeout(restartLive, 300);
+}
+function restartLive() {
+  const coins = [...new Set([...getMyCoins(), ...liveWatch.keys()])].filter((c) => !pairParts(c) && meta(c).src === 'binance');
+  const key = coins.sort().join(',');
+  if (key === liveKey) return;
+  liveKey = key;
+  liveStop?.();
+  clearInterval(liveFlush);
+  liveStop = null;
+  if (!coins.length) return;
+  const bySymbol = new Map(coins.map((c) => [meta(c).binance, c]));
+  const pending = new Map<Coin, { p: number; T: number }>();
+  liveStop = reconnectingWs({
+    url: `${BINANCE_WS}?streams=${coins.map((c) => `${meta(c).binance.toLowerCase()}@aggTrade`).join('/')}`,
+    onMessage: (m) => {
+      const d = m.data;
+      if (!d || d.e !== 'aggTrade') return;
+      const coin = bySymbol.get(d.s);
+      if (coin) pending.set(coin, { p: +d.p, T: d.T });
+    },
+  });
+  // at most 10 screen updates a second
+  liveFlush = setInterval(() => {
+    if (!pending.size) return;
+    const batch = [...pending];
+    pending.clear();
+    market.set((s) => {
+      const tickers = { ...s.tickers };
+      for (const [coin, { p, T }] of batch) {
+        const prev = tickers[coin];
+        liveTs[coin] = Date.now();
+        if (!prev) continue;
+        const tick: Ticker['tick'] = p > prev.last ? 1 : p < prev.last ? -1 : prev.tick;
+        tickers[coin] = { ...prev, last: p, high24: Math.max(prev.high24, p), low24: Math.min(prev.low24, p), chgPct: prev.open24 ? ((p - prev.open24) / prev.open24) * 100 : prev.chgPct, tick, ts: T };
+      }
+      return { tickers };
+    });
+  }, 100);
+}
+
 /* ---------------- Bybit ---------------- */
 
 function startBybit() {
@@ -212,6 +284,7 @@ function startBybitTickers() {
     .get()
     .searchable.filter((c) => meta(c).src === 'bybit')
     .map((c) => meta(c).bybit);
+  // (Hyperliquid index markets have their own poller)
   if (!syms.length) return;
   const want = new Set(syms);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -259,6 +332,50 @@ function startBybitTickers() {
     },
   });
   setInterval(flush, 500);
+}
+
+/** Prices for the Hyperliquid markets (stock indexes): one request per market group every 2 seconds. */
+function startHlTickers() {
+  const coins = coinsStore.get().searchable.filter((c) => meta(c).src === 'hyperliquid');
+  if (!coins.length) return;
+  const byName = new Map(coins.map((c) => [meta(c).hl, c]));
+  const dexes = [...new Set(coins.map((c) => meta(c).hl.split(':')[0]))];
+  const day = new Map<Coin, { hi: number; lo: number; day: number }>();
+  const poll = async () => {
+    for (const dex of dexes) {
+      try {
+        const res = await fetch('https://api.hyperliquid.xyz/info', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'metaAndAssetCtxs', dex }) });
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const [m, ctxs] = (await res.json()) as [{ universe: { name: string }[] }, any[]];
+        market.set((s) => {
+          const tickers = { ...s.tickers };
+          const funding = { ...s.funding };
+          m.universe.forEach((u, i) => {
+            const coin = byName.get(u.name);
+            const x = ctxs[i];
+            if (!coin || !x) return;
+            const last = +(x.midPx ?? x.markPx);
+            const open = +x.prevDayPx || last;
+            if (!last) return;
+            // the 24h high / low, kept from the prices seen today (Hyperliquid doesn't send them)
+            const d = Math.floor(Date.now() / 86_400_000);
+            const h = day.get(coin);
+            const rec = !h || h.day !== d ? { hi: Math.max(last, open), lo: Math.min(last, open), day: d } : { hi: Math.max(h.hi, last), lo: Math.min(h.lo, last), day: d };
+            day.set(coin, rec);
+            const prev = tickers[coin];
+            tickers[coin] = { last, open24: open, high24: rec.hi, low24: rec.lo, chgPct: open ? (last / open - 1) * 100 : 0, quoteVol24: +x.dayNtlVlm || 0, tick: prev ? (last > prev.last ? 1 : last < prev.last ? -1 : prev.tick) : 0, ts: Date.now() };
+            // Hyperliquid funding is per hour; the terminal shows it per 8h
+            funding[coin] = { rate: +x.funding * 8, next: Math.ceil(Date.now() / 3_600_000) * 3_600_000, mark: +x.markPx, index: +x.oraclePx };
+          });
+          return { tickers, funding };
+        });
+      } catch {
+        /* next poll */
+      }
+    }
+  };
+  poll();
+  setInterval(poll, 2000);
 }
 
 /* ---------------- OKX ---------------- */
@@ -377,7 +494,13 @@ let started = false;
 export function startMarket() {
   if (started) return;
   started = true;
-  loadUniverse().then(startBybitTickers);
+  // the top bar's coins follow every trade; charts add theirs (watchLive)
+  restartLive();
+  coinsStore.subscribe(scheduleLive);
+  loadUniverse().then(() => {
+    startBybitTickers();
+    startHlTickers();
+  });
   startMcap(() =>
     coinsStore.get().all.flatMap((coin) => {
       const t = market.get().tickers[coin];

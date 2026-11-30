@@ -1,6 +1,6 @@
 import { fmtPct, fmtPrice } from '../lib/format';
 import { market } from '../lib/market';
-import { coinsStore, getMyCoins, INTERVAL_LABEL, isCoin, isPair, meta, pairParts, parseInterval, type Coin, type Interval, resolveCoin, plainName, pairScale, ASSET_LABEL } from '../lib/symbols';
+import { coinsStore, getMyCoins, INTERVAL_LABEL, isCoin, isPair, meta, pairParts, parseInterval, type Coin, type Interval, resolveCoin, plainName, pairScale, ASSET_LABEL, searchRank } from '../lib/symbols';
 import { DEFAULT_INDICATORS, indLabel, knownSpecs, looksLikeIndicator, makeSpec, searchIndicators } from '../lib/indicators';
 import { activeChart, closeAll, closeWindow, focusedWindow, openWindow, resetLayout, setWinProps, showChart, tileWindows, workspace, type WinKind } from './workspace';
 
@@ -43,6 +43,11 @@ export interface Parsed {
 
 export function parse(input: string): Parsed {
   const out: Parsed = { unknown: [] };
+  const whole = input.trim().toUpperCase();
+  if (/\s/.test(whole)) {
+    const one = resolveCoin(whole.replace(/\s+/g, ''));
+    if (one) return { ...out, coin: one };
+  }
   for (const raw of input.trim().toUpperCase().split(/\s+/).filter(Boolean)) {
     // functions and timeframes win over coin names ("W" is also a coin, "S" is Sonic)
     if (raw === 'NEW' || raw === '+') out.newWindow = true;
@@ -206,8 +211,9 @@ export function suggest(input: string): Suggestion[] {
   if (first && toks.length === 1) {
     const exactCoin = resolveCoin(first);
     const exact = exactCoin ? [exactCoin] : [];
-    const prefix = all.filter((c) => c !== exactCoin && (c.startsWith(first) || plainName(c).startsWith(first))).sort((x, y) => vol(y) - vol(x));
-    const byName = first.length >= 3 ? all.filter((c) => !c.startsWith(first) && meta(c).name.toUpperCase().includes(first)).sort((x, y) => vol(y) - vol(x)) : [];
+    // whole query as words too: "S&P 500", "NATURAL GAS"
+    const prefix = all.filter((c) => c !== exactCoin && searchRank(c, first) >= 2).sort((x, y) => vol(y) - vol(x));
+    const byName = first.length >= 3 ? all.filter((c) => c !== exactCoin && searchRank(c, first) === 1).sort((x, y) => vol(y) - vol(x)) : [];
     [...exact, ...prefix, ...byName].slice(0, 7).forEach((c, i) => {
       const tag = meta(c).asset !== 'crypto' ? ` · ${ASSET_LABEL[meta(c).asset].toLowerCase()}` : '';
       scored.push([(i === 0 && exact.length ? 96 : 78) - i, { cmd: c, desc: `${meta(c).name}${tag}${quote(c)}` }]);
@@ -231,6 +237,14 @@ export function suggest(input: string): Suggestion[] {
       .sort((x, y) => vol(y) - vol(x))
       .slice(0, 5)
       .forEach((c, i) => scored.push([90 - i, { cmd: `${a}/${plainName(c)}`, desc: `${a} priced in ${plainName(c)} · ratio chart` }]));
+  }
+  // several words: markets whose name or words match the whole text ("S&P 500", "natural gas")
+  if (toks.length > 1) {
+    all
+      .filter((c) => searchRank(c, q) >= 2 || searchRank(c, q.replace(/\s+/g, '')) === 3)
+      .sort((x, y) => searchRank(y, q.replace(/\s+/g, '')) - searchRank(x, q.replace(/\s+/g, '')) || vol(y) - vol(x))
+      .slice(0, 5)
+      .forEach((c, i) => scored.push([95 - i, { cmd: c, desc: `${meta(c).name}${quote(c)}` }]));
   }
   for (const s of candidates()) {
     const c = s.cmd.toUpperCase();

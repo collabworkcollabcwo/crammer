@@ -90,11 +90,32 @@ async function load() {
     }
     await new Promise((r) => setTimeout(r, 1500)); // be gentle with the free tier
   }
+  // CoinGecko's free API refuses busy periods: CoinPaprika (free, no key) has market caps for the top 1000 too
+  if (Object.keys(supply).length < 100) await coinpaprika(supply, names).catch(() => {});
   if (Object.keys(supply).length) {
     setCoinNames(names);
     mcapStore.set((s) => ({ supply: { ...s.supply, ...supply }, loaded: true }));
+  } else if (!mcapStore.get().loaded) {
+    // nothing from either: try again in a minute rather than in half an hour
+    setTimeout(load, 60_000);
+    return;
   }
   await loadMissing();
+}
+
+/** Circulating supply = market cap / price, for the 1000 biggest coins on CoinPaprika. */
+async function coinpaprika(supply: Record<string, number>, names: Record<string, string>) {
+  const res = await fetch('https://api.coinpaprika.com/v1/tickers?quotes=USD&limit=1000');
+  if (!res.ok) return;
+  const rows = (await res.json()) as { symbol: string; name: string; quotes?: { USD?: { market_cap?: number; price?: number } } }[];
+  for (const r of rows) {
+    const sym = r.symbol?.toUpperCase();
+    const q = r.quotes?.USD;
+    // the list is sorted by rank, so on a ticker clash the biggest coin wins
+    if (!sym || sym in supply || !q?.market_cap || !q.price) continue;
+    supply[sym] = q.market_cap / q.price;
+    names[sym] = r.name;
+  }
 }
 
 let started = false;

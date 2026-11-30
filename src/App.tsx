@@ -13,7 +13,7 @@ import { ChartWindow } from './windows/ChartWindow';
 import { execute } from './windows/commands';
 import { buildMenu, doRedo, doUndo, handleShortcut } from './windows/menu';
 import { history } from './windows/workspace';
-import { HeatmapWindow } from './windows/HeatmapWindow';
+import { fullMap, FullScreenMap, HeatmapWindow, toggleFullMap } from './windows/HeatmapWindow';
 import { HelpWindow } from './windows/HelpWindow';
 import { HyperliquidWindow } from './windows/HyperliquidWindow';
 import { LiquidationsWindow } from './windows/LiquidationsWindow';
@@ -124,6 +124,21 @@ function UndoRedo() {
   );
 }
 
+/** Flip the whole screen into one big heatmap — crypto, or every stock — and back. */
+function FullMapButtons() {
+  const mode = useStore(fullMap, (s) => s.mode);
+  return (
+    <div className="seg fullmap-btns">
+      <button className={mode === 'crypto' ? 'on' : ''} onClick={() => toggleFullMap('crypto')} title="The whole screen as a crypto heatmap (click again or Esc to go back)">
+        Crypto map
+      </button>
+      <button className={mode === 'stocks' ? 'on' : ''} onClick={() => toggleFullMap('stocks')} title="The whole screen as a heatmap of every stock, ETF, index and commodity (click again or Esc to go back)">
+        Stock map
+      </button>
+    </div>
+  );
+}
+
 function TopBar() {
   const now = useNow(1000);
   const conn = useStore(market, (s) => s.conn);
@@ -140,6 +155,7 @@ function TopBar() {
         <span className="muted">LIQ 1H</span> <span className="down">L {fmtUsd(h1.long)}</span> <span className="up">S {fmtUsd(h1.short)}</span>
       </div>
       <UndoRedo />
+      <FullMapButtons />
       <nav className="launch">
         {LAUNCH.map((b) => (
           <button key={b.cmd} onClick={() => execute(b.cmd)} title={`${b.title}  —  ${b.cmd}`}>
@@ -204,6 +220,7 @@ function Workspace() {
   }, []);
   return (
     <main className="ws" ref={ref}>
+      <FullScreenMap />
       {wins.length === 0 && (
         <div className="ws-empty">
           <div className="ws-empty-title">No windows open</div>

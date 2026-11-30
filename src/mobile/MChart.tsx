@@ -3,10 +3,10 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { BINANCE_SPOT_WS, BINANCE_WS, fetchKlines, fetchPairKlines, ratioCandle, streamKlines, tradeTo1s, uses1sTrades, wsKlineToCandle, type Candle } from '../lib/binance';
 import { fmtPct, fmtPrice, fmtTime, fmtUsd } from '../lib/format';
 import { computeIndicator, DEFAULT_INDICATORS, IND_DEFS, indLabel, knownSpecs, makeSpec, searchIndicators, type IndSpec, type IndType } from '../lib/indicators';
-import { market, setOiExtra, useTicker } from '../lib/market';
+import { market, setOiExtra, useTicker, watchLive } from '../lib/market';
 import { marketCap, useSupply } from '../lib/mcap';
 import { useStore } from '../lib/store';
-import { INTERVAL_LABEL, INTERVALS, isSpotInterval, meta, pairParts, useMyCoins, type Coin, type Interval, isBybitSymbol, pairScale } from '../lib/symbols';
+import { INTERVAL_LABEL, INTERVALS, isSpotInterval, meta, pairParts, useMyCoins, type Coin, type Interval, isBybitSymbol, pairScale, isHlSymbol } from '../lib/symbols';
 import { alpha, BG, BORDER, DOWN, GRID, MONO, MUTED, toChartTime, UP } from '../lib/theme';
 import { LOOKBACK, VERDICT_INFO, verdictText, verdictTone, volumeStats, type VolStat } from '../lib/volume';
 import { reconnectingWs } from '../lib/ws';
@@ -89,6 +89,8 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
 
   useEffect(() => localStorage.setItem(LS_IV, interval), [interval]);
   useEffect(() => localStorage.setItem(LS_INDS, JSON.stringify(specs)), [specs]);
+  // this chart's price follows every trade (pairs: both coins)
+  useEffect(() => watchLive(pairParts(coin) ?? [coin]), [coin]);
   // open interest is only polled for coins somebody is looking at
   useEffect(() => {
     setOiExtra([coin]);
@@ -322,7 +324,7 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
             },
           });
         } else {
-          setSource(isBybitSymbol(m.binance) ? 'Bybit Perp' : 'Binance Perp');
+          setSource(isBybitSymbol(m.binance) ? 'Bybit Perp' : isHlSymbol(m.binance) ? 'Hyperliquid' : 'Binance Perp');
           stopWs = streamKlines(m.binance, interval, (c) => {
             if (!cancelled) applyCandle(c);
           });
@@ -446,7 +448,7 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
           <div className="chart-legend">
             <div className="lg-row">
               <span className="lg-sym">
-                {pairParts(coin) ? coin : meta(coin).binance} · {INTERVAL_LABEL[interval]} · {source}
+                {pairParts(coin) || isHlSymbol(meta(coin).binance) ? coin : meta(coin).binance} · {INTERVAL_LABEL[interval]} · {source}
               </span>
               <span className="lg-time">{fmtTime(lg.c.time, interval === '1s')}</span>
             </div>

@@ -14,16 +14,17 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { BINANCE_SPOT_WS, BINANCE_WS, fetchKlines, fetchPairKlines, ratioCandle, streamKlines, tradeTo1s, uses1sTrades, wsKlineToCandle, type Candle } from '../lib/binance';
 import { fmtPct, fmtPrice, fmtTime, fmtUsd } from '../lib/format';
 import { DrawingManager } from 'lightweight-charts-drawing';
+import { AboutPanel } from '../components/AboutPanel';
 import { DrawStyleBar, DrawToolbar } from '../components/DrawToolbar';
 import { LiqLinesPrimitive } from '../lib/liqLines';
 import { LIQ_LINE_MIN, LIQ_LINES_ALL_MAX, liqOverlay } from '../lib/liqOverlay';
-import { market, useTicker } from '../lib/market';
+import { market, useTicker, watchLive } from '../lib/market';
 import { marketCap, useSupply } from '../lib/mcap';
 import { reconnectingWs } from '../lib/ws';
-import { INTERVAL_LABEL, INTERVALS, isSpotInterval, meta as coinMeta, pairParts, useMyCoins, type Coin, type Interval, isBybitSymbol, pairScale, plainName, isPair } from '../lib/symbols';
+import { INTERVAL_LABEL, INTERVALS, isSpotInterval, meta as coinMeta, pairParts, useMyCoins, type Coin, type Interval, isBybitSymbol, pairScale, plainName, isPair, isHlSymbol } from '../lib/symbols';
 import { CoinSearch } from '../components/CoinSearch';
 import { alpha, BG, BORDER, DOWN, GRID, MONO, MUTED, toChartTime, UP } from '../lib/theme';
-import { computeIndicator, DEFAULT_INDICATORS, IND_DEFS, indLabel, knownSpecs, makeSpec, PALETTE, searchIndicators, type IndSpec, type IndType } from '../lib/indicators';
+import { computeIndicator, DEFAULT_INDICATORS, IND_DEFS, indLabel, knownSpecs, makeSpec, PALETTE, searchIndicators, type IndSpec, type IndType, saveDefaultIndicators, resetDefaultIndicators } from '../lib/indicators';
 import { LOOKBACK, VERDICT_INFO, verdictText, verdictTone, volumeStats, type VolStat } from '../lib/volume';
 import { WindowFrame } from './WindowFrame';
 import { setWinProps, workspace, type Win } from './workspace';
@@ -51,6 +52,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
   /** picking the coin to price this one in (ETH → ETH/BTC) */
   const [vsSearch, setVsSearch] = useState(false);
   const basePart = pairParts(coin)?.[0] ?? coin;
+  const aboutOpen = !!win.props.about;
   const coinButtons = myCoins.includes(coin) ? myCoins : [...myCoins, coin];
 
   const [searchOpen, setSearchOpen] = useState(false);
@@ -65,6 +67,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
   /** indicator whose colour is being picked */
   const [colorFor, setColorFor] = useState<string | null>(null);
   const setColor = (id: string, color: string) => setSpecs(specs.map((x) => (x.id === id ? { ...x, color } : x)));
+  const setPeriod = (id: string, period: number) => setSpecs(specs.map((x) => (x.id === id ? { ...x, period } : x)));
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -102,6 +105,8 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
   const lastLegend = useRef<Legend | null>(null);
 
   const ticker = useTicker(coin);
+  // this chart's price follows every trade (pairs: both coins)
+  useEffect(() => watchLive(pairParts(coin) ?? [coin]), [coin]);
   const mcap = marketCap(useSupply(), coin, ticker?.last);
 
   /* ---- create chart once ---- */
@@ -472,7 +477,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
             },
           });
         } else {
-          setSource(isBybitSymbol(meta.binance) ? 'Bybit Perp' : 'Binance Perp');
+          setSource(isBybitSymbol(meta.binance) ? 'Bybit Perp' : isHlSymbol(meta.binance) ? 'Hyperliquid' : 'Binance Perp');
           stopWs = streamKlines(meta.binance, interval, (c) => {
             if (!cancelled) applyCandle(c);
           });
@@ -557,6 +562,11 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
         </button>
       </div>
       <div className="seg">
+        <button className={`about-btn ${aboutOpen ? 'on' : ''}`} onClick={() => setWinProps(win.id, { about: !aboutOpen })} title="About — what this company, index, commodity or coin is">
+          About
+        </button>
+      </div>
+      <div className="seg">
         <button className={`vs-btn ${vsSearch || pairParts(coin) ? 'on' : ''}`} onClick={() => setVsSearch((v) => !v)} title={`Compare: price ${plainName(basePart)} in any other coin (ratio chart)`}>
           {pairParts(coin) ? `vs ${plainName(pairParts(coin)![1])}` : 'vs'}
         </button>
@@ -610,7 +620,8 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
       }
       toolbar={toolbar}
     >
-      <div className={`chart-wrap ${drawOpen ? 'drawing-open' : ''}`}>
+      <div className={`chart-wrap ${drawOpen ? 'drawing-open' : ''} ${aboutOpen ? 'about-open' : ''}`}>
+        {aboutOpen && <AboutPanel coin={coin} onClose={() => setWinProps(win.id, { about: false })} />}
         <div ref={el} className="chart-el" />
         {dm && drawOpen && (
           <DrawToolbar
@@ -632,7 +643,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
           <div className="chart-legend">
             <div className="lg-row">
               <span className="lg-sym">
-                {pairParts(coin) ? coin : meta.binance} · {INTERVAL_LABEL[interval]} · {source}
+                {pairParts(coin) || isHlSymbol(meta.binance) ? coin : meta.binance} · {INTERVAL_LABEL[interval]} · {source}
               </span>
               <span className="lg-time">{fmtTime(lg.c.time, interval === '1s')}</span>
             </div>
@@ -682,7 +693,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
                   const isPrice = !IND_DEFS[spec.type].pane;
                   return (
                     <span key={spec.id} className="ind-chip" style={{ color: spec.color }}>
-                      <button className="ind-name" style={{ color: spec.color }} title={`${IND_DEFS[spec.type].full} — click to change its colour`} onClick={() => setColorFor((cur) => (cur === spec.id ? null : spec.id))}>
+                      <button className="ind-name" style={{ color: spec.color }} title={`${IND_DEFS[spec.type].full} — click for length, colour and defaults`} onClick={() => setColorFor((cur) => (cur === spec.id ? null : spec.id))}>
                         ━ {indLabel(spec)}
                       </button>
                       <b>{v == null ? '' : isPrice ? fmtPrice(coin, v) : v.toFixed(spec.type === 'rsi' ? 1 : 2)}</b>
@@ -722,7 +733,17 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
           />
         )}
         {colorFor && specs.some((x) => x.id === colorFor) && (
-          <ColorPicker spec={specs.find((x) => x.id === colorFor)!} onPick={(c) => setColor(colorFor, c)} onClose={() => setColorFor(null)} />
+          <IndicatorSettings
+            spec={specs.find((x) => x.id === colorFor)!}
+            all={specs}
+            onPick={(c) => setColor(colorFor, c)}
+            onPeriod={(p) => setPeriod(colorFor, p)}
+            onRemove={() => {
+              setSpecs(specs.filter((x) => x.id !== colorFor));
+              setColorFor(null);
+            }}
+            onClose={() => setColorFor(null)}
+          />
         )}
         {searchOpen && <IndicatorSearch active={specs} onAdd={addIndicator} onRemove={(id) => setSpecs(specs.filter((x) => x.id !== id))} onClose={() => setSearchOpen(false)} />}
         {loading && !error && <div className="chart-overlay">Loading {coin}…</div>}
@@ -732,8 +753,11 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
   );
 }
 
-/** Pick an indicator's colour: quick swatches, or any colour from the system picker. */
-function ColorPicker({ spec, onPick, onClose }: { spec: IndSpec; onPick: (c: string) => void; onClose: () => void }) {
+/** One indicator's settings: length, colour, remove, and "open new charts with these indicators". */
+function IndicatorSettings({ spec, all, onPick, onPeriod, onRemove, onClose }: { spec: IndSpec; all: IndSpec[]; onPick: (c: string) => void; onPeriod: (p: number) => void; onRemove: () => void; onClose: () => void }) {
+  const [len, setLen] = useState(String(spec.period));
+  const [saved, setSaved] = useState(false);
+  useEffect(() => setLen(String(spec.period)), [spec.period]);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onDown = (e: PointerEvent) => {
@@ -753,8 +777,25 @@ function ColorPicker({ spec, onPick, onClose }: { spec: IndSpec; onPick: (c: str
   return (
     <div className="color-pop" ref={box} onPointerDown={(e) => e.stopPropagation()}>
       <div className="color-title" style={{ color: spec.color }}>
-        {indLabel(spec)} colour
+        {indLabel(spec)}
       </div>
+      {IND_DEFS[spec.type].hasPeriod && (
+        <label className="ind-len">
+          Length
+          <input
+            type="number"
+            min={1}
+            max={1000}
+            value={len}
+            onChange={(e) => {
+              setLen(e.target.value);
+              const n = Math.round(+e.target.value);
+              if (n >= 1 && n <= 1000 && !all.some((x) => x.id !== spec.id && x.type === spec.type && x.period === n)) onPeriod(n);
+            }}
+          />
+        </label>
+      )}
+      <div className="ind-sub">Colour</div>
       <div className="color-grid">
         {swatches.map((c) => (
           <button key={c} className={`color-sw ${c.toLowerCase() === spec.color.toLowerCase() ? 'on' : ''}`} style={{ background: c }} title={c} onClick={() => onPick(c)} />
@@ -764,6 +805,21 @@ function ColorPicker({ spec, onPick, onClose }: { spec: IndSpec; onPick: (c: str
         Any colour
         <input type="color" value={/^#[0-9a-f]{6}$/i.test(spec.color) ? spec.color : '#ffffff'} onChange={(e) => onPick(e.target.value)} />
       </label>
+      <div className="ind-actions">
+        <button
+          className="link-btn"
+          title="Every new chart will open with exactly these indicators (lengths and colours)"
+          onClick={() => {
+            saveDefaultIndicators(all);
+            setSaved(true);
+          }}
+        >
+          {saved ? '✓ Saved for new charts' : 'Use these on new charts'}
+        </button>
+        <button className="link-btn danger" onClick={onRemove}>
+          Remove
+        </button>
+      </div>
     </div>
   );
 }
@@ -827,6 +883,15 @@ function IndicatorSearch({ active, onAdd, onRemove, onClose }: { active: IndSpec
             </div>
           );
         })}
+      </div>
+      <div className="ind-defaults">
+        <span className="muted">New charts open with your saved set.</span>
+        <button className="link-btn" onClick={() => saveDefaultIndicators(active)} title="New charts will open with exactly the indicators on this chart (none, if it has none)">
+          Save this set
+        </button>
+        <button className="link-btn" onClick={resetDefaultIndicators} title="Back to EMA 20 / 50 / 200">
+          Reset
+        </button>
       </div>
       {active.length > 0 && (
         <div className="ind-active">

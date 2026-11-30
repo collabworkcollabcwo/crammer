@@ -1,4 +1,4 @@
-import { isBybitSymbol, isSpotInterval, type Interval } from './symbols';
+import { isBybitSymbol, isHlSymbol, isSpotInterval, type Interval } from './symbols';
 import { reconnectingWs } from './ws';
 
 const REST = 'https://fapi.binance.com';
@@ -118,8 +118,37 @@ async function fetchBybitKlines(symbol: string, interval: Interval, limit: numbe
 }
 const INTERVAL_STEP: Record<Interval, number> = { '1s': 1e3, '1m': 6e4, '5m': 3e5, '15m': 9e5, '1h': 36e5, '2h': 72e5, '4h': 144e5, '1d': 864e5, '1w': 6048e5 };
 
+/* ---------------- Hyperliquid (stock indexes) ---------------- */
+
+const HL_INFO = 'https://api.hyperliquid.xyz/info';
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const hlCandle = (k: any): Candle => bybitCandle(+k.t, k.o, k.h, k.l, k.c, k.v, +k.v * +k.c, +k.T < Date.now());
+
+async function fetchHlKlines(coin: string, interval: Interval, limit: number, endTime?: number): Promise<Candle[]> {
+  if (interval === '1s') throw new Error('1s candles aren’t available for this market — pick 1m or higher');
+  const end = endTime ?? Date.now();
+  const res = await fetch(HL_INFO, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ type: 'candleSnapshot', req: { coin, interval, startTime: end - Math.min(5000, limit) * INTERVAL_STEP[interval], endTime: end } }),
+  });
+  if (!res.ok) throw new Error(`klines ${res.status}`);
+  return ((await res.json()) as unknown[]).map(hlCandle);
+}
+
 /** Live candles for a perp, from whichever exchange lists it. Returns a stop function. */
 export function streamKlines(symbol: string, interval: Interval, onCandle: (c: Candle) => void): () => void {
+  if (isHlSymbol(symbol)) {
+    const sub = { type: 'candle', coin: symbol, interval };
+    return reconnectingWs({
+      url: 'wss://api.hyperliquid.xyz/ws',
+      ping: { every: 30_000, payload: JSON.stringify({ method: 'ping' }) },
+      onOpen: (ws) => ws.send(JSON.stringify({ method: 'subscribe', subscription: sub })),
+      onMessage: (m) => {
+        if (m.channel === 'candle' && m.data?.s === symbol && m.data?.i === interval) onCandle(hlCandle(m.data));
+      },
+    });
+  }
   if (isBybitSymbol(symbol)) {
     const topic = `kline.${BYBIT_IV[interval]}.${symbol}`;
     return reconnectingWs({
@@ -143,6 +172,7 @@ export function streamKlines(symbol: string, interval: Interval, onCandle: (c: C
 
 export async function fetchKlines(symbol: string, interval: Interval, limit = 500, endTime?: number): Promise<Candle[]> {
   if (isBybitSymbol(symbol)) return fetchBybitKlines(symbol, interval, limit, endTime);
+  if (isHlSymbol(symbol)) return fetchHlKlines(symbol, interval, limit, endTime);
   const spot = isSpotInterval(interval);
   if (spot && noSpot.has(symbol)) return fetch1sFromTrades(symbol, endTime);
   const q = new URLSearchParams({ symbol, interval, limit: String(spot ? Math.min(limit, 1000) : limit) });
@@ -156,7 +186,30 @@ export async function fetchKlines(symbol: string, interval: Interval, limit = 50
   if (!res.ok) throw new Error(`klines ${res.status}`);
   const rows: unknown[][] = await res.json();
   const now = Date.now();
-  return rows.map((r) => rowToCandle(r, (r[6] as number) < now));
+  const out = rows.map((r) => rowToCandle(r, (r[6] as number) < now));
+  // a perp younger than the asset: continue further back with an older market that tracks the same thing
+  const older = OLDER_HISTORY[symbol];
+  if (older && !spot && out.length < limit) {
+    const before = out.length ? out[0].time - 1 : endTime;
+    const prev = await fetchSpotKlines(older, interval, limit - out.length, before).catch(() => [] as Candle[]);
+    return [...prev.filter((c) => !out.length || c.time < out[0].time), ...out];
+  }
+  return out;
+}
+
+/**
+ * Binance's gold perp (XAU) only started in late 2025. Before that its chart continues with PAX Gold
+ * (PAXG, one token = one troy ounce of gold, on Binance spot since 2020), which tracks the gold price.
+ */
+const OLDER_HISTORY: Record<string, string> = { XAUUSDT: 'PAXGUSDT' };
+
+async function fetchSpotKlines(symbol: string, interval: Interval, limit: number, endTime?: number): Promise<Candle[]> {
+  const q = new URLSearchParams({ symbol, interval, limit: String(Math.min(limit, 1000)) });
+  if (endTime) q.set('endTime', String(endTime));
+  const res = await fetch(`${SPOT_REST}/api/v3/klines?${q}`);
+  if (!res.ok) throw new Error(`klines ${res.status}`);
+  const now = Date.now();
+  return ((await res.json()) as unknown[][]).map((r) => rowToCandle(r, (r[6] as number) < now));
 }
 
 /** One coin priced in another: A/B from the two USDT candles of the same bar (× scale for per-1000 quotes). */

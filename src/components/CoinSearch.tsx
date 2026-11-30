@@ -3,7 +3,7 @@ import { arrow, dirClass, fmtPct, fmtPrice, fmtUsd } from '../lib/format';
 import { market, pairTicker } from '../lib/market';
 import { toCoinOrPair } from '../windows/commands';
 import { useStore } from '../lib/store';
-import { isPair, pairParts, pairScale, plainName, meta, type Coin, useSearchable, ASSET_LABEL } from '../lib/symbols';
+import { isPair, pairParts, pairScale, meta, type Coin, useSearchable, ASSET_LABEL, searchRank } from '../lib/symbols';
 
 interface Props {
   onPick: (coin: Coin) => void;
@@ -27,12 +27,10 @@ export function CoinSearch({ onPick, onClose, active = [], placeholder = 'Search
   const results = useMemo(() => {
     const query = q.trim().toUpperCase();
     const vol = (c: Coin) => tickers[c]?.quoteVol24 ?? 0;
-    const list = all.filter((c) => {
-      if (!query) return true;
-      return c.includes(query) || plainName(c).includes(query) || meta(c).name.toUpperCase().includes(query);
-    });
-    // exact > prefix > contains; then by volume
-    const rank = (c: Coin) => (c === query ? 3 : c.startsWith(query) || plainName(c).startsWith(query) ? 2 : 1);
+    // exact > starts with > anywhere in the name or its words ("gold", "nasdaq", "s&p 500"); then by volume
+    const ranks = new Map(all.map((c) => [c, searchRank(c, query)]));
+    const list = all.filter((c) => ranks.get(c)! > 0);
+    const rank = (c: Coin) => ranks.get(c)!;
     const sorted = list.sort((a, b) => rank(b) - rank(a) || vol(b) - vol(a)).slice(0, 12);
     if (allowPairs && query) {
       const toks = query.split(/\s+/).filter((t) => !/^(VS|IN|\/)$/.test(t));

@@ -15,12 +15,88 @@ export interface CoinMeta {
   /** liquidation size (USD) that counts as "big" for this coin */
   bigLiq: number;
   /** where prices and candles come from: Binance futures, or Bybit for coins Binance doesn't list */
-  src: 'binance' | 'bybit';
+  src: 'binance' | 'bybit' | 'hyperliquid';
   /** crypto, or a tokenized stock / ETF / commodity (traded as a perpetual on the exchange) */
-  asset: 'crypto' | 'stock' | 'commodity';
+  asset: 'crypto' | 'stock' | 'commodity' | 'index';
 }
 
-export const ASSET_LABEL: Record<CoinMeta['asset'], string> = { crypto: '', stock: 'Stock', commodity: 'Commodity' };
+export const ASSET_LABEL: Record<CoinMeta['asset'], string> = { crypto: '', stock: 'Stock', commodity: 'Commodity', index: 'Index' };
+
+/**
+ * Stock indexes. No big exchange lists them as perpetuals, but Hyperliquid's stock markets (trade.xyz) do,
+ * live 24/7. Only the ones with real trading are listed. (Nobody lists the Dow Jones.)
+ */
+const HL_INDEXES: { id: Coin; hl: string; name: string }[] = [
+  { id: 'SP500', hl: 'xyz:SP500', name: 'S&P 500 index' },
+  { id: 'NASDAQ100', hl: 'xyz:XYZ100', name: 'Nasdaq 100 index' },
+  { id: 'NIKKEI225', hl: 'xyz:JP225', name: 'Nikkei 225 index (Japan)' },
+  { id: 'KOSPI200', hl: 'xyz:KR200', name: 'KOSPI 200 index (Korea)' },
+];
+const hlSymbols = new Set<string>();
+/** the symbol of a Hyperliquid market ("xyz:SP500"), as stored in a coin's `binance` field */
+export const isHlSymbol = (symbol: string) => hlSymbols.has(symbol);
+
+/** Plain words people search with → extra words a market answers to. */
+const KEYWORDS: Record<string, string> = {
+  XAU: 'GOLD',
+  XAG: 'SILVER',
+  XPT: 'PLATINUM',
+  XPD: 'PALLADIUM',
+  CL: 'OIL CRUDE WTI',
+  BZ: 'BRENT OIL CRUDE',
+  NATGAS: 'GAS NATURAL GAS',
+  COPPER: 'COPPER',
+  SP500: 'S&P 500 S&P500 SP 500 SPX US500 STANDARD POORS',
+  SPY: 'S&P 500 S&P500 SP500 SPX US500',
+  SPXL: 'S&P 500 3X',
+  NASDAQ100: 'NASDAQ NASDAQ 100 NDX US100 TECH 100',
+  QQQ: 'NASDAQ NASDAQ 100 NDX US100',
+  TQQQ: 'NASDAQ 3X',
+  SQQQ: 'NASDAQ SHORT 3X',
+  IWM: 'RUSSELL RUSSELL 2000 SMALL CAPS US2000',
+  NIKKEI225: 'NIKKEI JAPAN JP225 N225',
+  KOSPI200: 'KOSPI KOREA KR200',
+  GDX: 'GOLD MINERS',
+};
+/** A plain word typed on its own → the market it means, when no coin has that name. */
+const ALIASES: Record<string, Coin> = {
+  GOLD: 'XAU',
+  SILVER: 'XAG',
+  PLATINUM: 'XPT',
+  PALLADIUM: 'XPD',
+  OIL: 'CL',
+  CRUDE: 'CL',
+  WTI: 'CL',
+  BRENT: 'BZ',
+  NATGAS: 'NATGAS',
+  NATURALGAS: 'NATGAS',
+  GOLDMINERS: 'GDX',
+  RUSSELL2000: 'IWM',
+  NASDAQ: 'NASDAQ100',
+  NDX: 'NASDAQ100',
+  US100: 'NASDAQ100',
+  'S&P500': 'SP500',
+  'S&P': 'SP500',
+  US500: 'SP500',
+  RUSSELL: 'IWM',
+  NIKKEI: 'NIKKEI225',
+  KOSPI: 'KOSPI200',
+};
+
+/**
+ * How well a market matches what was typed (0 = not at all): 3 the exact ticker or word, 2 starts with it,
+ * 1 somewhere in its name or words. "gold", "silver", "nasdaq", "s&p 500", "pepe" all find theirs.
+ */
+export function searchRank(c: Coin, query: string): number {
+  const q = query.trim().toUpperCase();
+  if (!q) return 1;
+  const pn = plainName(c);
+  if (c === q || pn === q || ALIASES[q.replace(/\s+/g, '')] === c) return 3;
+  const words = `${meta(c).name.toUpperCase()} ${KEYWORDS[c] ?? ''}`;
+  if (c.startsWith(q) || pn.startsWith(q) || (KEYWORDS[c] ?? '').split(' ').some((w) => w.startsWith(q)) || (q.length >= 3 && ` ${words} `.includes(` ${q}`))) return 2;
+  if (q.length >= 2 && (c.includes(q) || words.includes(q))) return 1;
+  return 0;
+}
 
 /** Names for tokenized assets Bybit doesn't name for us. */
 const TRADFI_NAMES: Record<string, string> = {
@@ -104,7 +180,8 @@ export function resolveCoin(s: string): Coin | null {
   if (!universe.size) return DEFAULT_COINS.includes(c) || getMyCoins().includes(c) ? c : null;
   if (universe.has(c)) return c;
   for (const p of ['1000', '1000000', '10000', '1M']) if (universe.has(p + c)) return p + c;
-  return null;
+  const alias = ALIASES[c];
+  return alias && universe.has(alias) ? alias : null;
 }
 /** price of A in B, per real coin: multiply the raw ratio of the two quotes by this */
 export function pairScale(c: Coin): number {
@@ -260,6 +337,13 @@ export async function loadUniverse() {
   } catch {
     /* Binance coins only */
   }
+  // stock indexes from Hyperliquid
+  for (const ix of HL_INDEXES) {
+    if (universe.has(ix.id)) continue;
+    universe.set(ix.id, { ...synth(ix.id, null, 'hyperliquid'), binance: ix.hl, bybit: ix.hl, hl: ix.hl, asset: 'index', name: ix.name, bigLiq: Infinity });
+    hlSymbols.add(ix.hl);
+  }
+  publishUniverse();
   try {
     const res = await fetch('https://www.okx.com/api/v5/public/instruments?instType=SWAP');
     const j = await res.json();

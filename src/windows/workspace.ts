@@ -16,6 +16,8 @@ export interface WinProps {
   drawings?: Record<string, string>;
   /** drawings hidden on this chart */
   drawHidden?: boolean;
+  /** About panel beside the chart (opened with its button) */
+  about?: boolean;
 }
 
 export const KIND_LABEL: Record<WinKind, string> = { chart: 'Chart', heatmap: 'Heatmap', vol: 'Volume benchmark', liq: 'Liquidations', watch: 'Watchlist', hl: 'Hyperliquid', help: 'Help' };

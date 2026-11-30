@@ -34,7 +34,19 @@ export function LiquidationsWindow({ win, focused }: { win: Win; focused: boolea
   const h1 = liqTotals(liqs, coin ?? null, now - 3_600_000);
   const h24 = liqTotals(liqs, coin ?? null, now - 86_400_000);
 
-  const toolbar = (
+  // the window flips between the liquidations and a second side (empty for now)
+  const side = win.props.tab === 'b' ? 'b' : 'liq';
+  const flip = (
+    <div className="seg flip-seg">
+      <button className={side === 'liq' ? 'on' : ''} onClick={() => setWinProps(win.id, { tab: 'liq' })}>
+        Liquidations
+      </button>
+      <button className={side === 'b' ? 'on' : ''} onClick={() => setWinProps(win.id, { tab: 'b' })} title="Second side — coming later">
+        ⇄ 2
+      </button>
+    </div>
+  );
+  const toolbar = side === 'b' ? null : (
     <>
       <div className="seg">
         <button className={!coin ? 'on' : ''} onClick={() => setWinProps(win.id, { coin: undefined })}>
@@ -66,7 +78,10 @@ export function LiquidationsWindow({ win, focused }: { win: Win; focused: boolea
   );
 
   return (
-    <WindowFrame win={win} focused={focused} code="LIQ" title="Liquidations" toolbar={toolbar}>
+    <WindowFrame win={win} focused={focused} code="LIQ" title={flip} toolbar={toolbar}>
+      {side === 'b' ? (
+        <div className="empty flip-empty">Empty for now — this side gets its function later.</div>
+      ) : (
       <div className="liq">
         <div className="liq-totals">
           <LiqBar label="1h" long={h1.long} short={h1.short} />
@@ -155,6 +170,7 @@ export function LiquidationsWindow({ win, focused }: { win: Win; focused: boolea
           })}
         </div>
       </div>
+      )}
     </WindowFrame>
   );
 }

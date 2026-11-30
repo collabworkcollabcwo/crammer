@@ -9,6 +9,7 @@ import { NOT_MOVERS, topMovers } from '../lib/movers';
 import { createStore, useStore } from '../lib/store';
 import { meta, useAllCoins, useMyCoins, type Coin, useStocks } from '../lib/symbols';
 import { DOWN, UP } from '../lib/theme';
+import { AssetDetail } from '../components/AssetCard';
 import { WindowFrame } from './WindowFrame';
 import { setWinProps, showChart, type Win } from './workspace';
 
@@ -64,8 +65,8 @@ function loadOrder(): View[] {
 const viewOrder = createStore({ order: loadOrder() });
 viewOrder.subscribe(() => localStorage.setItem(ORDER_KEY, JSON.stringify(viewOrder.get().order)));
 const TF_MS: Record<ChangeTf, number> = { '5m': 300_000, '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000, '24h': 86_400_000 };
-const TILES = 40;
-const TOP_COINS = 50;
+const TILES_DEFAULT = 40;
+const TOP_COINS_DEFAULT = 50;
 const MAP_GAP = 2;
 const MAP_BAR = 24; // legend bar under the squares
 const PCT_CAP_BIG = 8; // 24h color range for the volume / market-cap views (big coins move less)
@@ -112,6 +113,11 @@ export function HeatmapWindow({ win, focused }: { win: Win; focused: boolean }) 
   };
   const [bodyRef, size] = useSize<HTMLDivElement>();
   const [hover, setHover] = useState<Hover | null>(null);
+  /** a stock that was clicked: shown big, with what it is, in place of the map */
+  const [focus, setFocus] = useState<Coin | null>(null);
+  const tickers = useStore(market, (s) => s.tickers);
+  // another view or timeframe goes back to the map
+  useEffect(() => setFocus(null), [view]);
 
   const toolbar = (
     <>
@@ -148,7 +154,11 @@ export function HeatmapWindow({ win, focused }: { win: Win; focused: boolean }) 
   return (
     <WindowFrame win={win} focused={focused} code="HM" title={`${VIEWS.find((v) => v.id === view)!.name} · ${view === 'ema' ? EMA_TF_LABEL[emaTf] : CHANGE_TF_LABEL[tf]}`} toolbar={toolbar}>
       <div className="hm hm-map" ref={bodyRef} onMouseLeave={() => setHover(null)}>
-        {size.w > 0 && <MarketMap w={size.w} h={size.h} view={view} tf={tf} emaTf={emaTf} emaMode={emaMode} setHover={setHover} />}
+        {focus ? (
+          <AssetDetail coin={focus} onBack={() => setFocus(null)} pct={changePct(focus, tf, tickers[focus])} tfLabel={CHANGE_TF_LABEL[tf]} />
+        ) : (
+          size.w > 0 && <MarketMap w={size.w} h={size.h} view={view} tf={tf} emaTf={emaTf} emaMode={emaMode} setHover={setHover} onFocus={(c) => (setHover(null), setFocus(c))} />
+        )}
         {hover && (
           <div className="tip" style={{ left: Math.min(hover.x + 14, size.w - 210), top: Math.min(hover.y + 14, size.h - 160) }}>
             <div className="tip-title">{hover.title}</div>
@@ -307,7 +317,9 @@ function pctColor(pct: number, cap: number) {
 
 /* ---------------- the map ---------------- */
 
-function MarketMap({ w, h, view, tf, emaTf, emaMode, setHover }: { w: number; h: number; view: View; tf: ChangeTf; emaTf: EmaTf; emaMode: EmaMode; setHover: (h: Hover | null) => void }) {
+function MarketMap({ w, h, view, tf, emaTf, emaMode, setHover, onFocus, limit, afterChart }: { w: number; h: number; view: View; tf: ChangeTf; emaTf: EmaTf; emaMode: EmaMode; setHover: (h: Hover | null) => void; onFocus: (c: Coin) => void; limit?: number; afterChart?: () => void }) {
+  const TILES = limit ?? TILES_DEFAULT;
+  const TOP_COINS = limit ?? TOP_COINS_DEFAULT;
   const supply = useSupply();
   const tickers = useStore(market, (s) => s.tickers);
   const funding = useStore(market, (s) => s.funding);
@@ -462,7 +474,12 @@ function MarketMap({ w, h, view, tf, emaTf, emaMode, setHover }: { w: number; h:
               data-coin={r.coin}
               className="map-tile"
               style={{ left: r.x, top: r.y, width: Math.max(0, r.w - MAP_GAP), height: Math.max(0, r.h - MAP_GAP), background: cv == null ? '#262c35' : pctColor(cv, cap) }}
-              onClick={(e) => showChart(r.coin, isEma ? emaTf : undefined, e.shiftKey)}
+              // stocks, indexes and commodities open their card (tile + what it is); coins go straight to the chart
+              onClick={(e) => {
+                if (meta(r.coin).asset !== 'crypto' && !e.shiftKey) return onFocus(r.coin);
+                showChart(r.coin, isEma ? emaTf : undefined, e.shiftKey);
+                afterChart?.();
+              }}
               onMouseMove={(e) => {
                 const box = (e.currentTarget.closest('.hm') as HTMLElement).getBoundingClientRect();
                 const f = funding[r.coin];
@@ -540,5 +557,96 @@ function MarketMap({ w, h, view, tf, emaTf, emaMode, setHover }: { w: number; h:
         </span>
       </div>
     </>
+  );
+}
+
+/* ---------------- the whole screen as one heatmap (top bar: Crypto map / Stock map) ---------------- */
+
+export type FullMapMode = 'crypto' | 'stocks';
+export const fullMap = createStore<{ mode: FullMapMode | null }>({ mode: null });
+export const toggleFullMap = (mode: FullMapMode) => fullMap.set((s) => ({ mode: s.mode === mode ? null : mode }));
+
+const FULL_VIEWS: Record<FullMapMode, View[]> = { crypto: ['mcap', 'gainers', 'losers', 'volume'], stocks: ['stocks'] };
+const FULL_LIMIT: Record<FullMapMode, number> = { crypto: 150, stocks: 500 };
+
+export function FullScreenMap() {
+  const mode = useStore(fullMap, (s) => s.mode);
+  return mode ? <FullMap key={mode} mode={mode} /> : null;
+}
+
+function FullMap({ mode }: { mode: FullMapMode }) {
+  const [view, setView] = useState<View>(FULL_VIEWS[mode][0]);
+  const [tf, setTfState] = useState<ChangeTf>(() => {
+    const saved = localStorage.getItem(TF_KEY) as ChangeTf | null;
+    return saved && CHANGE_TFS.includes(saved) ? saved : '24h';
+  });
+  const setTf = (t: ChangeTf) => {
+    localStorage.setItem(TF_KEY, t);
+    setTfState(t);
+  };
+  const [bodyRef, size] = useSize<HTMLDivElement>();
+  const [hover, setHover] = useState<Hover | null>(null);
+  const [focus, setFocus] = useState<Coin | null>(null);
+  const tickers = useStore(market, (s) => s.tickers);
+  const close = () => fullMap.set({ mode: null });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && !focus && close();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [focus]);
+
+  return (
+    <div className="fullmap">
+      <div className="fullmap-bar">
+        <b className="fullmap-title">{mode === 'crypto' ? 'Crypto heatmap' : 'Stocks, ETFs, indexes & commodities'}</b>
+        <div className="seg">
+          <button className={mode === 'crypto' ? 'on' : ''} onClick={() => fullMap.set({ mode: 'crypto' })}>
+            CRYPTO
+          </button>
+          <button className={mode === 'stocks' ? 'on' : ''} onClick={() => fullMap.set({ mode: 'stocks' })}>
+            STOCKS
+          </button>
+        </div>
+        {FULL_VIEWS[mode].length > 1 && (
+          <div className="seg">
+            {FULL_VIEWS[mode].map((v) => (
+              <button key={v} className={view === v ? 'on' : ''} onClick={() => (setFocus(null), setView(v))}>
+                {VIEWS.find((x) => x.id === v)!.label}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="seg map-tf" title="Timeframe: everything on the map is measured over this window">
+          {CHANGE_TFS.map((t) => (
+            <button key={t} className={tf === t ? 'on' : ''} onClick={() => setTf(t)}>
+              {CHANGE_TF_LABEL[t]}
+            </button>
+          ))}
+        </div>
+        <button className="fullmap-close" onClick={close} title="Back to the terminal (Esc)">
+          ✕ Back to terminal
+        </button>
+      </div>
+      <div className="hm hm-map fullmap-body" ref={bodyRef} onMouseLeave={() => setHover(null)}>
+        {focus ? (
+          <AssetDetail coin={focus} onBack={() => setFocus(null)} pct={changePct(focus, tf, tickers[focus])} tfLabel={CHANGE_TF_LABEL[tf]} />
+        ) : (
+          size.w > 0 && (
+            <MarketMap w={size.w} h={size.h} view={view} tf={tf} emaTf="1h" emaMode="all" setHover={setHover} onFocus={(c) => (setHover(null), setFocus(c))} limit={FULL_LIMIT[mode]} afterChart={close} />
+          )
+        )}
+        {hover && (
+          <div className="tip" style={{ left: Math.min(hover.x + 14, size.w - 210), top: Math.min(hover.y + 14, size.h - 160) }}>
+            <div className="tip-title">{hover.title}</div>
+            {hover.lines.map((l) => (
+              <div key={l.k} className="tip-row">
+                <span>{l.k}</span>
+                <b className={l.cls}>{l.v}</b>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
   );
 }

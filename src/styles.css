@@ -2197,3 +2197,470 @@ span.pin.on {
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
+
+/* indicator settings */
+.ind-len {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 2px 0 8px;
+  color: var(--muted);
+  font-size: 10.5px;
+}
+.ind-len input {
+  width: 70px;
+  padding: 3px 6px;
+  background: #000;
+  border: 1px solid var(--line-2);
+  border-radius: 3px;
+  color: var(--bright);
+  font: 600 12px var(--mono);
+}
+.ind-sub {
+  margin-bottom: 5px;
+  color: var(--muted);
+  font-size: 10.5px;
+}
+.ind-actions {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 8px;
+}
+.ind-actions .link-btn,
+.ind-defaults .link-btn {
+  margin-top: 0;
+  padding: 2px 8px;
+  font-size: 10.5px;
+}
+.link-btn.danger:hover {
+  background: var(--down);
+  border-color: var(--down);
+  color: #fff;
+}
+.ind-defaults {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--line);
+  font-size: 10.5px;
+}
+.ind-defaults .muted {
+  flex: 1;
+}
+
+/* ---------- About panel beside the chart ---------- */
+.seg button.about-btn {
+  font-weight: 700;
+}
+.chart-wrap.about-open .chart-el {
+  right: 280px;
+}
+.about {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 6;
+  width: 280px;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+  font: 12px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+}
+.about-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 10px 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.about-head img {
+  width: 34px;
+  height: 34px;
+  object-fit: contain;
+  border-radius: 6px;
+  background: #fff;
+  flex-shrink: 0;
+}
+.about-title {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.about-title b {
+  color: var(--bright);
+  font-size: 14px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.about-title span {
+  color: var(--muted);
+  font: 11px var(--mono);
+}
+.about-x {
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 12px;
+}
+.about-x:hover {
+  color: var(--bright);
+}
+.about-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1px;
+  background: var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.about-stats div {
+  padding: 6px 12px;
+  background: var(--panel);
+}
+.about-stats label {
+  display: block;
+  color: var(--muted);
+  font-size: 10px;
+}
+.about-stats b {
+  color: var(--bright);
+  font: 600 12px var(--mono);
+}
+.about-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px 12px 14px;
+  color: var(--text);
+}
+.about-short {
+  color: var(--accent);
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.about-body p {
+  margin: 0 0 10px;
+}
+.about-fact {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 3px 0;
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+}
+.about-fact span {
+  color: var(--muted);
+}
+.about-body a {
+  color: var(--accent);
+  text-decoration: none;
+}
+.about-body a:hover {
+  text-decoration: underline;
+}
+.about-more {
+  display: inline-block;
+  margin-top: 8px;
+}
+.about-venue {
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+}
+.about-venue span {
+  color: var(--text);
+}
+/* liquidations window: flip to the second side */
+.seg.flip-seg button {
+  font-weight: 700;
+}
+.flip-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+}
+
+/* ---------- asset card (click a stock square) ---------- */
+.card-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(2px);
+  animation: toast-in 0.12s ease-out;
+}
+.card {
+  position: relative;
+  width: min(460px, 92vw);
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7);
+  overflow: hidden;
+  font: 12.5px/1.55 -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+}
+.card-x {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.35);
+  color: #fff;
+  cursor: pointer;
+}
+.card-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 18px 16px 20px;
+  color: #fff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+}
+.card-tile-top {
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+}
+.card-tile-top img {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  background: #fff;
+  object-fit: contain;
+}
+.card-kind {
+  padding: 1px 7px;
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  border-radius: 3px;
+  font: 700 10px var(--mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.card-sym {
+  font: 800 44px/1.1 var(--mono);
+  letter-spacing: -0.01em;
+}
+.card-name {
+  font-size: 13px;
+  opacity: 0.9;
+}
+.card-px {
+  margin-top: 6px;
+  font: 700 24px var(--mono);
+}
+.card-chg {
+  font: 600 14px var(--mono);
+  opacity: 0.95;
+}
+.card-stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 1px;
+  background: var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.card-stats div {
+  padding: 7px 10px;
+  background: var(--panel);
+}
+.card-stats label {
+  display: block;
+  color: var(--muted);
+  font-size: 10px;
+}
+.card-stats b {
+  color: var(--bright);
+  font: 600 12px var(--mono);
+}
+.card-about {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 16px;
+  color: var(--text);
+}
+.card-short {
+  color: var(--accent);
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.card-about p {
+  margin: 0 0 10px;
+}
+.card-about a {
+  color: var(--accent);
+  text-decoration: none;
+}
+.card-more {
+  display: inline-block;
+  margin-top: 6px;
+}
+.card-venue {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+}
+.card-actions {
+  display: flex;
+  gap: 8px;
+  padding: 10px 16px 14px;
+  border-top: 1px solid var(--line);
+}
+.card-btn {
+  flex: 1;
+  padding: 8px 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+  color: var(--text);
+  font: 600 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  cursor: pointer;
+}
+.card-btn:hover {
+  border-color: var(--accent);
+  color: var(--bright);
+}
+.card-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #000;
+}
+
+/* stock detail inside the heatmap window: big square on the left, what it is on the right */
+.ad {
+  position: absolute;
+  inset: 4px;
+  display: grid;
+  grid-template-columns: minmax(200px, 38%) 1fr;
+  gap: 4px;
+  font: 12.5px/1.55 -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+}
+.ad .card-tile {
+  justify-content: center;
+  border-radius: 3px;
+  min-height: 0;
+}
+.ad .card-tile-top {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  right: 10px;
+  align-self: auto;
+}
+.ad .card-tile {
+  position: relative;
+}
+.ad-side {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.ad-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.ad-bar .card-btn.back {
+  flex: 0 0 auto;
+  padding: 4px 10px;
+}
+.ad-title {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--bright);
+}
+.ad .card-actions {
+  padding: 8px 10px;
+}
+.ad .card-about {
+  padding: 10px 12px;
+}
+.ad .card-stats div {
+  padding: 5px 10px;
+}
+
+/* ---------- the whole screen as one heatmap ---------- */
+.seg.fullmap-btns {
+  border-color: #5a3d12;
+}
+.seg.fullmap-btns button {
+  padding: 3px 10px;
+  color: var(--accent);
+  font-weight: 700;
+}
+.seg.fullmap-btns button.on {
+  background: var(--accent);
+  color: #000;
+}
+.fullmap {
+  position: absolute;
+  inset: 0;
+  z-index: 5000;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+.fullmap-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  background: var(--panel-2);
+  border-bottom: 1px solid var(--line);
+}
+.fullmap-title {
+  color: var(--bright);
+  font-size: 13px;
+  margin-right: 6px;
+}
+.fullmap-close {
+  margin-left: auto;
+  padding: 4px 10px;
+  background: transparent;
+  border: 1px solid var(--line-2);
+  border-radius: 3px;
+  color: var(--text);
+  cursor: pointer;
+}
+.fullmap-close:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.hm.fullmap-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}

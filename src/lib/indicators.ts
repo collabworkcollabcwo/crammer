@@ -56,11 +56,32 @@ export function makeSpec(type: IndType, period: number, existing: IndSpec[]): In
 /** Saved layouts may hold indicator types that were since removed — ignore those. */
 export const knownSpecs = (list: IndSpec[]) => list.filter((x) => x.type in IND_DEFS);
 
+const LS_DEFAULTS = 'term.ind.defaults.v1';
+
+/** Indicators a new chart opens with: the set the user saved, else EMA 20 / 50 / 200. */
 export const DEFAULT_INDICATORS = (): IndSpec[] => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(LS_DEFAULTS) ?? 'null');
+    if (Array.isArray(saved)) {
+      const out: IndSpec[] = [];
+      for (const x of saved) if (x && x.type in IND_DEFS) out.push({ ...makeSpec(x.type, +x.period || IND_DEFS[x.type as IndType].defaultPeriod, out), color: typeof x.color === 'string' ? x.color : makeSpec(x.type, 1, out).color });
+      return out;
+    }
+  } catch {
+    /* fall back to the built-in set */
+  }
   const out: IndSpec[] = [];
   for (const p of [20, 50, 200]) out.push(makeSpec('ema', p, out));
   return out;
 };
+
+/** Make this set (types, lengths, colours) what every new chart opens with. An empty list = no indicators. */
+export function saveDefaultIndicators(specs: IndSpec[]) {
+  localStorage.setItem(LS_DEFAULTS, JSON.stringify(specs.map(({ type, period, color }) => ({ type, period, color }))));
+}
+export function resetDefaultIndicators() {
+  localStorage.removeItem(LS_DEFAULTS);
+}
 
 export interface IndSuggestion {
   type: IndType;
