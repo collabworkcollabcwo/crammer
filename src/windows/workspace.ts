@@ -1,4 +1,5 @@
 import { createStore } from '../lib/store';
+import type { Drawing } from '../lib/drawings';
 import type { IndSpec } from '../lib/indicators';
 import type { Coin, Interval } from '../lib/symbols';
 
@@ -12,6 +13,10 @@ export interface WinProps {
   indicators?: IndSpec[];
   /** bumped by "reset this window" so a chart re-centres even when nothing else changed */
   resetKey?: number;
+  /** chart drawings (each belongs to a coin) */
+  drawings?: Drawing[];
+  /** drawings hidden on this chart */
+  drawHidden?: boolean;
 }
 
 export const KIND_LABEL: Record<WinKind, string> = { chart: 'Chart', heatmap: 'Heatmap', vol: 'Volume benchmark', liq: 'Liquidations', watch: 'Watchlist', hl: 'Hyperliquid', help: 'Help' };
@@ -334,7 +339,7 @@ function defaultGeom(kind: WinKind): { x: number; y: number; w: number; h: numbe
   return { x: Math.round((W - w) / 2), y: Math.round((H - h) / 2), w, h };
 }
 
-const sameProps = (a: WinProps, b: WinProps) => JSON.stringify({ ...a, resetKey: 0 }) === JSON.stringify({ ...b, resetKey: 0 });
+const sameProps = (a: WinProps, b: WinProps) => JSON.stringify({ ...a, resetKey: 0, drawings: 0 }) === JSON.stringify({ ...b, resetKey: 0, drawings: 0 });
 
 /** True when the window is exactly as "reset" leaves it. */
 export function isNatural(win: Win): boolean {
@@ -358,7 +363,7 @@ export function resetWindow(id: string) {
         return { ...win, ...geom, props: { ...props, resetKey }, stash: undefined };
       }
       const stash = { x: win.x, y: win.y, w: win.w, h: win.h, max: win.max, props: win.props };
-      return { ...win, ...defaultGeom(win.kind), max: false, props: { ...defaultProps(win.kind, win.props.coin), resetKey }, stash };
+      return { ...win, ...defaultGeom(win.kind), max: false, props: { ...defaultProps(win.kind, win.props.coin), drawings: win.props.drawings, resetKey }, stash };
     }),
   }));
   focusWindow(id);

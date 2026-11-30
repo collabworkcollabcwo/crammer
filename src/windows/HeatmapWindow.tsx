@@ -36,7 +36,7 @@ const NEAR_PCT = 8;
 const EMA_MODES: { id: EmaMode; label: string; title: string }[] = [
   { id: 'spike', label: 'APPROACH + VOL SPIKE', title: `Heading toward the 200 EMA (within ${NEAR_PCT}%) with volume at least ${SPIKE_RVOL}× the average candle — the setups that tend to reach and test it` },
   { id: 'approach', label: 'APPROACHING', title: `Not there yet, but closer to the 200 EMA than ${TREND_BARS} candles ago — about to test it` },
-  { id: 'crossed', label: 'JUST CROSSED', title: `On the other side of the 200 EMA than ${TREND_BARS} candles ago` },
+  { id: 'crossed', label: 'JUST CROSSED ↑', title: `Was below the 200 EMA ${TREND_BARS} candles ago and is above it now (breakouts only)` },
   { id: 'all', label: 'ALL', title: 'Every coin, closest to the 200 EMA first' },
 ];
 const STATE_TEXT: Record<EmaState, (above: boolean) => string> = {
@@ -363,6 +363,8 @@ function MarketMap({ w, h, view, tf, emaTf, emaMode, setHover }: { w: number; h:
           const g = gapOf(c);
           if (!g) return false;
           if (emaMode === 'spike') return g.state === 'approach' && g.rvol >= SPIKE_RVOL && Math.abs(g.pct) <= NEAR_PCT;
+          // "just crossed" = broke out above the EMA; breakdowns below it are left out
+          if (emaMode === 'crossed') return g.state === 'crossed' && g.pct > 0;
           return emaMode === 'all' || g.state === emaMode;
         })
         .sort((a, b) => dist(a) - dist(b))
