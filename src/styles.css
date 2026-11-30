@@ -1,3 +1,7 @@
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
 :root {
   --bg: #050608;
   --panel: #0b0d10;
@@ -260,19 +264,27 @@ body.dragging * {
 }
 .cmd-sugg {
   display: flex;
+  align-items: baseline;
   gap: 14px;
   padding: 6px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
   cursor: pointer;
 }
 .cmd-sugg.sel {
   background: #1d1608;
 }
 .cmd-sugg-cmd {
+  flex-shrink: 0;
   color: var(--accent);
   font-weight: 700;
   min-width: 110px;
 }
 .cmd-sugg-desc {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--text);
 }
 .cmd-sugg-hint {
