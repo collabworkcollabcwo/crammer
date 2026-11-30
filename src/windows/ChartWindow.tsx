@@ -11,7 +11,7 @@ import {
   type UTCTimestamp,
 } from 'lightweight-charts';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { BINANCE_SPOT_WS, BINANCE_WS, fetchKlines, fetchPairKlines, ratioCandle, streamKlines, tradeTo1s, uses1sTrades, wsKlineToCandle, type Candle } from '../lib/binance';
+import { BINANCE_SPOT_WS, BINANCE_WS, fetchKlines, fetchPairKlines, ratioCandle, sourceLabel, streamKlines, tradeTo1s, uses1sTrades, wsKlineToCandle, type Candle, getPriceSource, onPriceSource } from '../lib/binance';
 import { fmtPct, fmtPrice, fmtTime, fmtUsd } from '../lib/format';
 import { DrawingManager } from 'lightweight-charts-drawing';
 import { AboutPanel } from '../components/AboutPanel';
@@ -21,7 +21,7 @@ import { LIQ_LINE_MIN, LIQ_LINES_ALL_MAX, liqOverlay } from '../lib/liqOverlay';
 import { market, useTicker, watchLive } from '../lib/market';
 import { marketCap, useSupply } from '../lib/mcap';
 import { reconnectingWs } from '../lib/ws';
-import { INTERVAL_LABEL, INTERVALS, isSpotInterval, meta as coinMeta, pairParts, useMyCoins, type Coin, type Interval, isBybitSymbol, pairScale, plainName, isPair, isHlSymbol } from '../lib/symbols';
+import { INTERVAL_LABEL, INTERVALS, isSpotInterval, meta as coinMeta, pairParts, useMyCoins, type Coin, type Interval, isBybitSymbol, pairScale, plainName, isPair } from '../lib/symbols';
 import { CoinSearch } from '../components/CoinSearch';
 import { alpha, BG, BORDER, DOWN, GRID, MONO, MUTED, toChartTime, UP } from '../lib/theme';
 import { computeIndicator, DEFAULT_INDICATORS, IND_DEFS, indLabel, knownSpecs, makeSpec, PALETTE, searchIndicators, type IndSpec, type IndType, saveDefaultIndicators, resetDefaultIndicators } from '../lib/indicators';
@@ -105,6 +105,9 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
   const lastLegend = useRef<Legend | null>(null);
 
   const ticker = useTicker(coin);
+  // spot / futures switch: reload the candles from the other market
+  const [priceSrc, setPriceSrc] = useState(getPriceSource());
+  useEffect(() => onPriceSource(() => setPriceSrc(getPriceSource())), []);
   // this chart's price follows every trade (pairs: both coins)
   useEffect(() => watchLive(pairParts(coin) ?? [coin]), [coin]);
   const mcap = marketCap(useSupply(), coin, ticker?.last);
@@ -413,6 +416,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
           const data = dataRef.current;
           const arr = data.candles;
           const last = arr[arr.length - 1];
+          if (c.merge && last && c.time === last.time) c = { ...c, open: last.open, high: Math.max(last.high, c.high), low: Math.min(last.low, c.low) };
           if (last && c.time === last.time) arr[arr.length - 1] = c;
           else if (!last || c.time > last.time) {
             if (last) last.closed = true;
@@ -477,7 +481,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
             },
           });
         } else {
-          setSource(isBybitSymbol(meta.binance) ? 'Bybit Perp' : isHlSymbol(meta.binance) ? 'Hyperliquid' : 'Binance Perp');
+          setSource(sourceLabel(meta.binance));
           stopWs = streamKlines(meta.binance, interval, (c) => {
             if (!cancelled) applyCandle(c);
           });
@@ -530,7 +534,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
       dataRef.current = { candles: [], stats: new Map(), byTime: new Map() };
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [coin, interval]);
+  }, [coin, interval, priceSrc]);
 
   /** auto-scale the price again and show the latest candles */
   const fit = () => {
@@ -643,7 +647,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
           <div className="chart-legend">
             <div className="lg-row">
               <span className="lg-sym">
-                {pairParts(coin) || isHlSymbol(meta.binance) ? coin : meta.binance} · {INTERVAL_LABEL[interval]} · {source}
+                {pairParts(coin) || meta.src !== 'binance' ? coin : meta.binance} · {INTERVAL_LABEL[interval]} · {source}
               </span>
               <span className="lg-time">{fmtTime(lg.c.time, interval === '1s')}</span>
             </div>

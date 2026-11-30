@@ -35,7 +35,9 @@ export function AboutPanel({ coin, onClose }: { coin: Coin; onClose: () => void 
   return (
     <aside className="about" onPointerDown={(e) => e.stopPropagation()}>
       <div className="about-head">
-        {about?.image && <img src={about.image} alt="" />}
+        {(m.asset === 'stock' || (m.asset === 'crypto' && about?.image)) && (
+          <img src={m.asset === 'stock' ? `https://financialmodelingprep.com/image-stock/${plainName(base)}.png` : about!.image} alt="" onError={(e) => (e.currentTarget.style.display = 'none')} />
+        )}
         <div className="about-title">
           <b>{m.name !== base ? m.name : plainName(base)}</b>
           <span>

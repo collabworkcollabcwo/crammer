@@ -2,6 +2,7 @@
  * The right-click menu and the keyboard shortcuts for windows: open a coin in a new chart,
  * duplicate / copy / cut / paste, turn a window into another kind, reset one window, undo / redo.
  */
+import { requestCard } from '../components/AssetCard';
 import { toast, type MenuItem } from '../components/ContextMenu';
 import { addMyCoin, getMyCoins, isPair, removeMyCoin, type Coin } from '../lib/symbols';
 import {
@@ -54,7 +55,7 @@ const doPaste = (at?: { x: number; y: number }) => {
 };
 
 /** Menu for a right-click: on a coin, on a window, or on the empty workspace (`at` = where, in workspace pixels). */
-export function buildMenu(coin: Coin | undefined, winId: string | undefined, at?: { x: number; y: number }): MenuItem[] {
+export function buildMenu(coin: Coin | undefined, winId: string | undefined, at?: { x: number; y: number }, cardTarget?: string): MenuItem[] {
   const win = workspace.get().wins.find((w) => w.id === winId);
   const items: MenuItem[] = [];
   const h = history.get();
@@ -64,6 +65,8 @@ export function buildMenu(coin: Coin | undefined, winId: string | undefined, at?
   if (c) {
     const mine = getMyCoins().includes(c);
     items.push({ heading: c });
+    // on a heatmap square: the card — the square big, and what it is
+    if (coin && cardTarget) items.push({ label: `Open card — what ${c} is`, onClick: () => requestCard(cardTarget, coin) });
     items.push({ label: `Open ${c} in a new chart`, onClick: () => openWindow('chart', { coin: c, interval: (win?.kind === 'chart' && win.props.interval) || '1h', indicators: win?.kind === 'chart' ? win.props.indicators : undefined }, undefined, true) });
     if (coin) items.push({ label: `Show ${c} on the current chart`, onClick: () => showChart(c) });
     if (!isPair(c)) items.push({ label: mine ? `Remove ${c} from my coins` : `Add ${c} to my coins`, disabled: mine && getMyCoins().length <= 1, onClick: () => (mine ? removeMyCoin(c) : addMyCoin(c)) });

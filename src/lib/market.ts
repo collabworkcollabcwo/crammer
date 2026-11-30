@@ -2,7 +2,7 @@
  * Live market feed: tickers, funding, open interest (Binance USDⓈ-M perps)
  * + liquidations aggregated from Binance, Bybit and OKX.
  */
-import { BINANCE_WS, fetchOpenInterest } from './binance';
+import { BINANCE_SPOT_WS, BINANCE_WS, fetchOpenInterest, getPriceSource, loadSpotListed, onPriceSource, spotMode } from './binance';
 import { startMcap } from './mcap';
 import { useMemo } from 'react';
 import { createStore, useStore } from './store';
@@ -156,7 +156,7 @@ function startBinance() {
             if (!coin) continue;
             const prev = tickers[coin];
             // coins on screen get every trade (watchLive); this once-a-second summary must not set them back
-            const live = prev && liveTs[coin] && Date.now() - liveTs[coin] < 3000;
+            const live = prev && ((liveTs[coin] && Date.now() - liveTs[coin] < 3000) || spotMode(d.s));
             const last = live ? prev.last : +d.c;
             const open = +d.o;
             const tick: Ticker['tick'] = prev ? (last > prev.last ? 1 : last < prev.last ? -1 : prev.tick) : 0;
@@ -219,8 +219,9 @@ function scheduleLive() {
   liveTimer = setTimeout(restartLive, 300);
 }
 function restartLive() {
-  const coins = [...new Set([...getMyCoins(), ...liveWatch.keys()])].filter((c) => !pairParts(c) && meta(c).src === 'binance');
-  const key = coins.sort().join(',');
+  const coins = [...new Set([...getMyCoins(), ...liveWatch.keys()])].filter((c) => !pairParts(c) && (meta(c).src === 'binance' || meta(c).src === 'spot'));
+  const onSpot = (c: Coin) => meta(c).src === 'spot' || spotMode(meta(c).binance);
+  const key = `${getPriceSource()}|${coins.sort().join(',')}`;
   if (key === liveKey) return;
   liveKey = key;
   liveStop?.();
@@ -229,17 +230,24 @@ function restartLive() {
   if (!coins.length) return;
   const bySymbol = new Map(coins.map((c) => [meta(c).binance, c]));
   const pending = new Map<Coin, { p: number; T: number }>();
-  liveStop = reconnectingWs({
-    url: `${BINANCE_WS}?streams=${coins.map((c) => `${meta(c).binance.toLowerCase()}@aggTrade`).join('/')}`,
-    onMessage: (m) => {
-      const d = m.data;
-      if (!d || d.e !== 'aggTrade') return;
-      const coin = bySymbol.get(d.s);
-      if (coin) pending.set(coin, { p: +d.p, T: d.T });
-    },
-  });
+  const onTrade = (m: { data?: { e?: string; s: string; p: string; T: number } }) => {
+    const d = m.data;
+    if (!d || d.e !== 'aggTrade') return;
+    const coin = bySymbol.get(d.s);
+    if (!coin) return;
+    pending.set(coin, { p: +d.p, T: d.T });
+    // a background tab runs timers once a second at best: write straight away there
+    if (document.hidden) flush();
+  };
+  const fut = coins.filter((c) => !onSpot(c));
+  const spot = coins.filter(onSpot);
+  const stops = [
+    fut.length ? reconnectingWs({ url: `${BINANCE_WS}?streams=${fut.map((c) => `${meta(c).binance.toLowerCase()}@aggTrade`).join('/')}`, onMessage: onTrade }) : null,
+    spot.length ? reconnectingWs({ url: `${BINANCE_SPOT_WS}?streams=${spot.map((c) => `${meta(c).binance.toLowerCase()}@aggTrade`).join('/')}`, onMessage: onTrade }) : null,
+  ];
+  liveStop = () => stops.forEach((s) => s?.());
   // at most 10 screen updates a second
-  liveFlush = setInterval(() => {
+  const flush = () => {
     if (!pending.size) return;
     const batch = [...pending];
     pending.clear();
@@ -254,7 +262,8 @@ function restartLive() {
       }
       return { tickers };
     });
-  }, 100);
+  };
+  liveFlush = setInterval(flush, 100);
 }
 
 /* ---------------- Bybit ---------------- */
@@ -378,6 +387,32 @@ function startHlTickers() {
   setInterval(poll, 2000);
 }
 
+/** Prices for the currencies that live on Binance spot (USDTTRY…): a snapshot, then their mini-ticker streams. */
+function startSpotTickers() {
+  const coins = coinsStore.get().searchable.filter((c) => meta(c).src === 'spot');
+  if (!coins.length) return;
+  const bySym = new Map(coins.map((c) => [meta(c).binance, c]));
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const put = (rows: any[]) =>
+    market.set((s) => {
+      const tickers = { ...s.tickers };
+      for (const r of rows) {
+        const coin = bySym.get(r.s ?? r.symbol);
+        if (!coin) continue;
+        const last = +(r.c ?? r.lastPrice);
+        const open = +(r.o ?? r.openPrice);
+        const prev = tickers[coin];
+        tickers[coin] = { last, open24: open, high24: +(r.h ?? r.highPrice), low24: +(r.l ?? r.lowPrice), chgPct: open ? (last / open - 1) * 100 : 0, quoteVol24: +(r.q ?? r.quoteVolume) || 0, tick: prev ? (last > prev.last ? 1 : last < prev.last ? -1 : prev.tick) : 0, ts: Date.now() };
+      }
+      return { tickers };
+    });
+  fetch(`https://api.binance.com/api/v3/ticker/24hr?symbols=${encodeURIComponent(JSON.stringify([...bySym.keys()]))}`)
+    .then((r) => r.json())
+    .then((rows) => Array.isArray(rows) && put(rows))
+    .catch(() => {});
+  reconnectingWs({ url: `${BINANCE_SPOT_WS}?streams=${[...bySym.keys()].map((s) => `${s.toLowerCase()}@miniTicker`).join('/')}`, onMessage: (m) => m.data && put([m.data]) });
+}
+
 /* ---------------- OKX ---------------- */
 
 const okxToCoin = (inst: string): Coin | null => (typeof inst === 'string' && inst.endsWith('-USDT-SWAP') ? inst.slice(0, -10) : null);
@@ -497,9 +532,12 @@ export function startMarket() {
   // the top bar's coins follow every trade; charts add theirs (watchLive)
   restartLive();
   coinsStore.subscribe(scheduleLive);
+  loadSpotListed();
+  onPriceSource(scheduleLive);
   loadUniverse().then(() => {
     startBybitTickers();
     startHlTickers();
+    startSpotTickers();
   });
   startMcap(() =>
     coinsStore.get().all.flatMap((coin) => {

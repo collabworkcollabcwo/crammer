@@ -7,6 +7,9 @@ export function useSize<T extends HTMLElement>() {
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
+    // measure right away: ResizeObserver waits for the next paint, which a background tab may not do
+    const r = el.getBoundingClientRect();
+    if (r.width || r.height) setSize({ w: r.width, h: r.height });
     const ro = new ResizeObserver(([e]) => setSize({ w: e.contentRect.width, h: e.contentRect.height }));
     ro.observe(el);
     return () => ro.disconnect();

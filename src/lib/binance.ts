@@ -1,4 +1,4 @@
-import { isBybitSymbol, isHlSymbol, isSpotInterval, type Interval } from './symbols';
+import { isBybitSymbol, isHlSymbol, isSpotInterval, isSpotSymbol, type Interval } from './symbols';
 import { reconnectingWs } from './ws';
 
 const REST = 'https://fapi.binance.com';
@@ -7,6 +7,40 @@ const SPOT_REST = 'https://api.binance.com';
 export const BINANCE_WS = 'wss://fstream.binance.com/market/stream';
 /** Spot streams — only used for 1s candles, which futures don't offer. */
 export const BINANCE_SPOT_WS = 'wss://stream.binance.com:9443/stream';
+
+/*
+ * Price source for coins Binance trades both ways: futures (the USDⓈ-M perpetual, default) or spot (what the
+ * Binance spot page shows). The two differ by the basis, usually a few dollars on BTC.
+ */
+export type PriceSource = 'futures' | 'spot';
+const LS_SOURCE = 'term.pricesource.v1';
+let priceSource: PriceSource = (localStorage.getItem(LS_SOURCE) as PriceSource) === 'spot' ? 'spot' : 'futures';
+const sourceListeners = new Set<() => void>();
+export const getPriceSource = () => priceSource;
+export function setPriceSource(s: PriceSource) {
+  priceSource = s;
+  localStorage.setItem(LS_SOURCE, s);
+  sourceListeners.forEach((f) => f());
+}
+export const onPriceSource = (f: () => void) => {
+  sourceListeners.add(f);
+  return () => {
+    sourceListeners.delete(f);
+  };
+};
+/** perps that have a spot market of the same name (filled from Binance's spot list) */
+const spotListed = new Set<string>();
+export async function loadSpotListed() {
+  try {
+    const j = await fetch('https://api.binance.com/api/v3/exchangeInfo?permissions=SPOT').then((r) => r.json());
+    for (const s of j.symbols ?? []) if (s.status === 'TRADING' && s.quoteAsset === 'USDT') spotListed.add(s.symbol);
+    sourceListeners.forEach((f) => f());
+  } catch {
+    /* futures prices only */
+  }
+}
+/** does this perp's chart / price come from spot right now */
+export const spotMode = (symbol: string) => priceSource === 'spot' && spotListed.has(symbol);
 
 export interface Candle {
   time: number; // open time, ms
@@ -19,6 +53,8 @@ export interface Candle {
   takerBuyQuote: number; // USD bought by aggressive buyers
   trades: number;
   closed: boolean;
+  /** a live update that only knows the latest value: keep the candle's open, widen its high / low */
+  merge?: boolean;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -118,6 +154,15 @@ async function fetchBybitKlines(symbol: string, interval: Interval, limit: numbe
 }
 const INTERVAL_STEP: Record<Interval, number> = { '1s': 1e3, '1m': 6e4, '5m': 3e5, '15m': 9e5, '1h': 36e5, '2h': 72e5, '4h': 144e5, '1d': 864e5, '1w': 6048e5 };
 
+/* ---------------- calculated markets (synthetic.ts registers them) ---------------- */
+
+export interface SyntheticMarket {
+  fetch: (interval: Interval, limit: number, endTime?: number) => Promise<Candle[]>;
+  stream: (interval: Interval, onCandle: (c: Candle) => void) => () => void;
+}
+const synthetic = new Map<string, SyntheticMarket>();
+export const registerSynthetic = (symbol: string, m: SyntheticMarket) => synthetic.set(symbol, m);
+
 /* ---------------- Hyperliquid (stock indexes) ---------------- */
 
 const HL_INFO = 'https://api.hyperliquid.xyz/info';
@@ -136,8 +181,29 @@ async function fetchHlKlines(coin: string, interval: Interval, limit: number, en
   return ((await res.json()) as unknown[]).map(hlCandle);
 }
 
+/** Where a market's candles come from, for the chart legend. */
+export function sourceLabel(symbol: string): string {
+  if (symbol.startsWith('ECB:')) return 'ECB daily reference rate';
+  if (synthetic.has(symbol)) return 'calculated live';
+  if (isBybitSymbol(symbol)) return 'Bybit Perp';
+  if (isHlSymbol(symbol)) return 'Hyperliquid';
+  if (isSpotSymbol(symbol) || spotMode(symbol)) return 'Binance Spot';
+  return 'Binance Perp';
+}
+
 /** Live candles for a perp, from whichever exchange lists it. Returns a stop function. */
 export function streamKlines(symbol: string, interval: Interval, onCandle: (c: Candle) => void): () => void {
+  const syn = synthetic.get(symbol);
+  if (syn) return syn.stream(interval, onCandle);
+  if (isSpotSymbol(symbol) || spotMode(symbol)) {
+    return reconnectingWs({
+      url: `${BINANCE_SPOT_WS}?streams=${symbol.toLowerCase()}@kline_${interval}`,
+      onMessage: (m) => {
+        const k = m.data?.k;
+        if (k) onCandle(wsKlineToCandle(k));
+      },
+    });
+  }
   if (isHlSymbol(symbol)) {
     const sub = { type: 'candle', coin: symbol, interval };
     return reconnectingWs({
@@ -171,8 +237,11 @@ export function streamKlines(symbol: string, interval: Interval, onCandle: (c: C
 }
 
 export async function fetchKlines(symbol: string, interval: Interval, limit = 500, endTime?: number): Promise<Candle[]> {
+  const syn = synthetic.get(symbol);
+  if (syn) return syn.fetch(interval, limit, endTime);
   if (isBybitSymbol(symbol)) return fetchBybitKlines(symbol, interval, limit, endTime);
   if (isHlSymbol(symbol)) return fetchHlKlines(symbol, interval, limit, endTime);
+  if ((isSpotSymbol(symbol) || spotMode(symbol)) && interval !== '1s') return fetchSpotKlines(symbol, interval, limit, endTime);
   const spot = isSpotInterval(interval);
   if (spot && noSpot.has(symbol)) return fetch1sFromTrades(symbol, endTime);
   const q = new URLSearchParams({ symbol, interval, limit: String(spot ? Math.min(limit, 1000) : limit) });

@@ -1338,6 +1338,18 @@ body.dragging * {
 .coin-item b {
   color: var(--bright);
 }
+/* search results: one readable size for every column */
+.coin-item,
+.coin-item .small {
+  font-size: 12px;
+}
+.coin-item .muted.small {
+  color: #9aa3b2;
+}
+.coin-item .asset-tag {
+  font-size: 9.5px;
+  vertical-align: 1px;
+}
 .coin-item.sel {
   background: #1d1608;
 }
@@ -2663,4 +2675,32 @@ span.pin.on {
   position: relative;
   flex: 1;
   min-height: 0;
+}
+
+.seg.src-switch button {
+  padding: 3px 8px;
+  font-weight: 700;
+}
+
+/* full-screen map: gainers | losers side by side */
+.fullmap-half {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+.fullmap-half + .fullmap-half {
+  border-left: 2px solid var(--line-2);
+}
+.fullmap-half-head {
+  height: 22px;
+  padding: 3px 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+.fullmap-half-map {
+  position: absolute;
+  top: 22px;
+  left: 0;
+  right: 0;
+  bottom: 0;
 }

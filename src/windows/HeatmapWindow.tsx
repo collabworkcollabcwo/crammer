@@ -9,7 +9,7 @@ import { NOT_MOVERS, topMovers } from '../lib/movers';
 import { createStore, useStore } from '../lib/store';
 import { meta, useAllCoins, useMyCoins, type Coin, useStocks } from '../lib/symbols';
 import { DOWN, UP } from '../lib/theme';
-import { AssetDetail } from '../components/AssetCard';
+import { AssetDetail, cardRequest } from '../components/AssetCard';
 import { WindowFrame } from './WindowFrame';
 import { setWinProps, showChart, type Win } from './workspace';
 
@@ -17,7 +17,7 @@ import { setWinProps, showChart, type Win } from './workspace';
  * One heatmap, always squares. The view decides which coins and what a square's size means;
  * the timeframe (bottom bar) decides the window everything is measured over.
  */
-type View = 'gainers' | 'losers' | 'volume' | 'mcap' | 'liqs' | 'ema' | 'stocks';
+type View = 'gainers' | 'losers' | 'volume' | 'mcap' | 'liqs' | 'ema' | 'stocks' | 'sgainers' | 'slosers';
 const VIEWS: { id: View; label: string; title: string; name: string }[] = [
   { id: 'gainers', label: 'GAINERS', title: 'Top gainers over the timeframe — bigger square = bigger move', name: 'Top gainers' },
   { id: 'losers', label: 'LOSERS', title: 'Top losers over the timeframe — bigger square = bigger drop', name: 'Top losers' },
@@ -118,6 +118,11 @@ export function HeatmapWindow({ win, focused }: { win: Win; focused: boolean }) 
   const tickers = useStore(market, (s) => s.tickers);
   // another view or timeframe goes back to the map
   useEffect(() => setFocus(null), [view]);
+  // right-click → Open card
+  useEffect(() => cardRequest.subscribe(() => {
+    const r = cardRequest.get();
+    if (r.target === win.id && r.coin) setFocus(r.coin);
+  }), [win.id]);
 
   const toolbar = (
     <>
@@ -330,7 +335,7 @@ function MarketMap({ w, h, view, tf, emaTf, emaMode, setHover, onFocus, limit, a
   const progress = useChangesProgress();
   const emaProgress = useEmaProgress();
   const isEma = view === 'ema';
-  const movers = view === 'gainers' || view === 'losers';
+  const movers = view === 'gainers' || view === 'losers' || view === 'sgainers' || view === 'slosers';
   // movers and volume re-rank every 2s so the map follows the market; market cap barely changes
   const slot = Math.floor(Date.now() / (view === 'mcap' ? 30_000 : 2_000));
   const haveData = Object.keys(tickers).length > 0 && crypto.length > 3;
@@ -357,7 +362,7 @@ function MarketMap({ w, h, view, tf, emaTf, emaMode, setHover, onFocus, limit, a
     let coins: Coin[];
     let sizeOf: (c: Coin) => number;
     let floor = 0.03;
-    if (movers) {
+    if (view === 'gainers' || view === 'losers') {
       coins = topMovers(view as 'gainers' | 'losers', tickers, crypto, supply, TILES, [], pctOf);
       sizeOf = (c) => Math.pow(Math.abs(pctOf(c) ?? 0), 0.5);
       floor = 0.12;
@@ -369,6 +374,15 @@ function MarketMap({ w, h, view, tf, emaTf, emaMode, setHover, onFocus, limit, a
     } else if (view === 'mcap') {
       coins = topMovers('mcap', tickers, crypto, supply, TOP_COINS);
       sizeOf = (c) => Math.pow(capOf(c), 0.5);
+    } else if (view === 'sgainers' || view === 'slosers') {
+      // stocks that rose / fell over the timeframe, biggest move first
+      const up = view === 'sgainers';
+      coins = stocks
+        .filter((c) => (tickers[c]?.quoteVol24 ?? 0) > 0 && (pctOf(c) ?? 0) !== 0 && (pctOf(c)! > 0) === up)
+        .sort((a, b) => Math.abs(pctOf(b)!) - Math.abs(pctOf(a)!))
+        .slice(0, TILES);
+      sizeOf = (c) => Math.pow(Math.abs(pctOf(c) ?? 0), 0.5);
+      floor = 0.12;
     } else if (view === 'stocks') {
       // the most traded tokenized stocks / ETFs / commodities; colour = move over the timeframe
       coins = stocks
@@ -452,11 +466,12 @@ function MarketMap({ w, h, view, tf, emaTf, emaMode, setHover, onFocus, limit, a
           const pctText = pct == null ? '…' : fmtPct(pct);
           const gap = isEma ? gapOf(r.coin) : null;
           // the headline number under the coin name: what this view is about
-          const headline = gap ? fmtPct(gap.pct) : view === 'volume' ? fmtUsd(vol?.usd) : view === 'mcap' ? fmtUsd(mc) : liq ? fmtUsd(liq.total) : pctText;
+          // a small square has room for one number: the % move, whatever the view
+          const headline = gap ? fmtPct(gap.pct) : !big && (view === 'volume' || view === 'mcap' || view === 'stocks') ? pctText : view === 'volume' ? fmtUsd(vol?.usd) : view === 'mcap' ? fmtUsd(mc) : liq ? fmtUsd(liq.total) : pctText;
           const second = gap
             ? STATE_TEXT[gap.state](gap.pct >= 0)
             : view === 'volume' || view === 'mcap'
-              ? pctText
+              ? (big ? pctText : '')
               : liq
                 ? `L ${fmtUsd(liq.long, 0)} · S ${fmtUsd(liq.short, 0)}`
                 : fmtPrice(r.coin, t?.last);
@@ -510,7 +525,7 @@ function MarketMap({ w, h, view, tf, emaTf, emaMode, setHover, onFocus, limit, a
               {r.w > 26 && r.h > 16 && (
                 <div className="map-label" style={{ fontSize: fs }}>
                   <b>{r.coin.replace(/^1000/, '')}</b>
-                  {r.h > 30 && r.w > 40 && <span style={{ fontSize: headFs }}>{headline}</span>}
+                  {r.h >= (fs + headFs) * 1.12 + 2 && r.w > 30 && <span style={{ fontSize: headFs }}>{headline}</span>}
                   {volText && <i style={{ fontSize: volFs }}>{volText}</i>}
                   {big && roomForSecond && <i style={{ fontSize: Math.max(9, fs * 0.45) }}>{second}</i>}
                   {big && r.h > 64 && movers && mc != null && <i style={{ fontSize: Math.max(9, fs * 0.42) }}>MC {fmtUsd(mc)}</i>}
@@ -566,7 +581,11 @@ export type FullMapMode = 'crypto' | 'stocks';
 export const fullMap = createStore<{ mode: FullMapMode | null }>({ mode: null });
 export const toggleFullMap = (mode: FullMapMode) => fullMap.set((s) => ({ mode: s.mode === mode ? null : mode }));
 
-const FULL_VIEWS: Record<FullMapMode, View[]> = { crypto: ['mcap', 'gainers', 'losers', 'volume'], stocks: ['stocks'] };
+type FullView = View | 'split';
+const FULL_VIEWS: Record<FullMapMode, FullView[]> = { crypto: ['split', 'mcap', 'gainers', 'losers', 'volume'], stocks: ['split', 'stocks', 'sgainers', 'slosers'] };
+const FULL_LABEL: Partial<Record<FullView, string>> = { split: 'GAINERS | LOSERS', mcap: 'TOP COINS', gainers: 'GAINERS', losers: 'LOSERS', volume: 'VOLUME', stocks: 'ALL', sgainers: 'GAINERS', slosers: 'LOSERS' };
+/** the two halves of the split view */
+const SPLIT: Record<FullMapMode, [View, View]> = { crypto: ['gainers', 'losers'], stocks: ['sgainers', 'slosers'] };
 const FULL_LIMIT: Record<FullMapMode, number> = { crypto: 150, stocks: 500 };
 
 export function FullScreenMap() {
@@ -575,7 +594,7 @@ export function FullScreenMap() {
 }
 
 function FullMap({ mode }: { mode: FullMapMode }) {
-  const [view, setView] = useState<View>(FULL_VIEWS[mode][0]);
+  const [view, setView] = useState<FullView>(FULL_VIEWS[mode][0]);
   const [tf, setTfState] = useState<ChangeTf>(() => {
     const saved = localStorage.getItem(TF_KEY) as ChangeTf | null;
     return saved && CHANGE_TFS.includes(saved) ? saved : '24h';
@@ -589,6 +608,10 @@ function FullMap({ mode }: { mode: FullMapMode }) {
   const [focus, setFocus] = useState<Coin | null>(null);
   const tickers = useStore(market, (s) => s.tickers);
   const close = () => fullMap.set({ mode: null });
+  useEffect(() => cardRequest.subscribe(() => {
+    const r = cardRequest.get();
+    if (r.target === 'fullmap' && r.coin) setFocus(r.coin);
+  }), []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && !focus && close();
     window.addEventListener('keydown', onKey);
@@ -611,7 +634,7 @@ function FullMap({ mode }: { mode: FullMapMode }) {
           <div className="seg">
             {FULL_VIEWS[mode].map((v) => (
               <button key={v} className={view === v ? 'on' : ''} onClick={() => (setFocus(null), setView(v))}>
-                {VIEWS.find((x) => x.id === v)!.label}
+                {FULL_LABEL[v]}
               </button>
             ))}
           </div>
@@ -631,9 +654,20 @@ function FullMap({ mode }: { mode: FullMapMode }) {
         {focus ? (
           <AssetDetail coin={focus} onBack={() => setFocus(null)} pct={changePct(focus, tf, tickers[focus])} tfLabel={CHANGE_TF_LABEL[tf]} />
         ) : (
-          size.w > 0 && (
+          size.w > 0 &&
+          (view === 'split' ? (
+            // gainers on the left, losers on the right
+            SPLIT[mode].map((v, i) => (
+              <div key={v} className="fullmap-half" style={{ left: i ? size.w / 2 : 0, width: size.w / 2 }}>
+                <div className={`fullmap-half-head ${i ? 'down' : 'up'}`}>{i ? '▼ Losers' : '▲ Gainers'}</div>
+                <div className="fullmap-half-map">
+                  <MarketMap w={size.w / 2} h={size.h - 22} view={v} tf={tf} emaTf="1h" emaMode="all" setHover={setHover} onFocus={(c) => (setHover(null), setFocus(c))} limit={mode === 'crypto' ? 75 : 120} afterChart={close} />
+                </div>
+              </div>
+            ))
+          ) : (
             <MarketMap w={size.w} h={size.h} view={view} tf={tf} emaTf="1h" emaMode="all" setHover={setHover} onFocus={(c) => (setHover(null), setFocus(c))} limit={FULL_LIMIT[mode]} afterChart={close} />
-          )
+          ))
         )}
         {hover && (
           <div className="tip" style={{ left: Math.min(hover.x + 14, size.w - 210), top: Math.min(hover.y + 14, size.h - 160) }}>

@@ -15,12 +15,12 @@ export interface CoinMeta {
   /** liquidation size (USD) that counts as "big" for this coin */
   bigLiq: number;
   /** where prices and candles come from: Binance futures, or Bybit for coins Binance doesn't list */
-  src: 'binance' | 'bybit' | 'hyperliquid';
+  src: 'binance' | 'bybit' | 'hyperliquid' | 'spot' | 'synthetic';
   /** crypto, or a tokenized stock / ETF / commodity (traded as a perpetual on the exchange) */
-  asset: 'crypto' | 'stock' | 'commodity' | 'index';
+  asset: 'crypto' | 'stock' | 'commodity' | 'index' | 'forex';
 }
 
-export const ASSET_LABEL: Record<CoinMeta['asset'], string> = { crypto: '', stock: 'Stock', commodity: 'Commodity', index: 'Index' };
+export const ASSET_LABEL: Record<CoinMeta['asset'], string> = { crypto: '', stock: 'Stock', commodity: 'Commodity', index: 'Index', forex: 'FX' };
 
 /**
  * Stock indexes. No big exchange lists them as perpetuals, but Hyperliquid's stock markets (trade.xyz) do,
@@ -33,11 +33,70 @@ const HL_INDEXES: { id: Coin; hl: string; name: string }[] = [
   { id: 'KOSPI200', hl: 'xyz:KR200', name: 'KOSPI 200 index (Korea)' },
 ];
 const hlSymbols = new Set<string>();
+
+/** Currencies with a live market on Binance spot (USDT ≈ USD there, 24/7). */
+const SPOT_FX: { id: Coin; symbol: string; name: string; words: string }[] = [
+  { id: 'USDTRY', symbol: 'USDTTRY', name: 'US dollar / Turkish lira', words: 'TRY LIRA TURKEY' },
+  { id: 'USDARS', symbol: 'USDTARS', name: 'US dollar / Argentine peso', words: 'ARS PESO ARGENTINA' },
+  { id: 'USDMXN', symbol: 'USDTMXN', name: 'US dollar / Mexican peso', words: 'MXN PESO MEXICO' },
+  { id: 'USDZAR', symbol: 'USDTZAR', name: 'US dollar / South African rand', words: 'ZAR RAND SOUTH AFRICA' },
+  { id: 'USDIDR', symbol: 'USDTIDR', name: 'US dollar / Indonesian rupiah', words: 'IDR RUPIAH INDONESIA' },
+  { id: 'USDCOP', symbol: 'USDTCOP', name: 'US dollar / Colombian peso', words: 'COP PESO COLOMBIA' },
+  { id: 'USDTHB', symbol: 'USDTTHB', name: 'US dollar / Thai baht', words: 'THB BAHT THAILAND' },
+  { id: 'USDKZT', symbol: 'USDTKZT', name: 'US dollar / Kazakh tenge', words: 'KZT TENGE KAZAKHSTAN' },
+  { id: 'USDAED', symbol: 'USDTAED', name: 'US dollar / UAE dirham', words: 'AED DIRHAM UAE DUBAI EMIRATES' },
+];
+const spotSymbols = new Set<string>();
+/** a Binance spot market (live currencies), as stored in a coin's `binance` field */
+export const isSpotSymbol = (symbol: string) => spotSymbols.has(symbol);
+
+/** Calculated markets (see synthetic.ts) and the ECB's daily currencies. */
+const SYNTHETIC: { id: Coin; symbol: string; name: string; asset: CoinMeta['asset']; words: string }[] = [
+  { id: 'DXY', symbol: 'SYN:DXY', name: 'US dollar index (DXY)', asset: 'index', words: 'DXY DOLLAR INDEX USD INDEX US DOLLAR' },
+  { id: 'BTC.D', symbol: 'SYN:BTC.D', name: 'Bitcoin dominance', asset: 'index', words: 'BTC DOMINANCE BTCD BITCOIN DOMINANCE' },
+  { id: 'ALT.D', symbol: 'SYN:ALT.D', name: 'Altcoin dominance (all but Bitcoin)', asset: 'index', words: 'ALT DOMINANCE ALTD ALTCOIN DOMINANCE ALTS OTHERS' },
+  { id: 'USDT.D', symbol: 'SYN:USDT.D', name: 'USDT dominance', asset: 'index', words: 'USDT DOMINANCE USDTD TETHER DOMINANCE STABLECOIN' },
+  { id: 'USDC.D', symbol: 'SYN:USDC.D', name: 'USDC dominance', asset: 'index', words: 'USDC DOMINANCE USDCD USD DOMINANCE STABLECOIN' },
+];
+const ECB_LIST: { id: Coin; name: string; words: string }[] = [
+  { id: 'USDCAD', name: 'US dollar / Canadian dollar', words: 'CAD CANADIAN DOLLAR LOONIE CANADA' },
+  { id: 'USDCHF', name: 'US dollar / Swiss franc', words: 'CHF SWISS FRANC SWISSY' },
+  { id: 'AUDUSD', name: 'Australian dollar / US dollar', words: 'AUD AUSSIE AUSTRALIAN DOLLAR' },
+  { id: 'NZDUSD', name: 'New Zealand dollar / US dollar', words: 'NZD KIWI NEW ZEALAND DOLLAR' },
+  { id: 'USDCNY', name: 'US dollar / Chinese yuan', words: 'CNY YUAN RENMINBI RMB CHINA' },
+  { id: 'USDHKD', name: 'US dollar / Hong Kong dollar', words: 'HKD HONG KONG DOLLAR' },
+  { id: 'USDSGD', name: 'US dollar / Singapore dollar', words: 'SGD SINGAPORE DOLLAR' },
+  { id: 'USDKRW', name: 'US dollar / South Korean won', words: 'KRW WON KOREA' },
+  { id: 'USDINR', name: 'US dollar / Indian rupee', words: 'INR RUPEE INDIA' },
+  { id: 'USDSEK', name: 'US dollar / Swedish krona', words: 'SEK KRONA SWEDEN' },
+  { id: 'USDNOK', name: 'US dollar / Norwegian krone', words: 'NOK KRONE NORWAY' },
+  { id: 'USDDKK', name: 'US dollar / Danish krone', words: 'DKK KRONE DENMARK' },
+  { id: 'USDPLN', name: 'US dollar / Polish zloty', words: 'PLN ZLOTY POLAND' },
+  { id: 'USDCZK', name: 'US dollar / Czech koruna', words: 'CZK KORUNA CZECH' },
+  { id: 'USDHUF', name: 'US dollar / Hungarian forint', words: 'HUF FORINT HUNGARY' },
+  { id: 'USDRON', name: 'US dollar / Romanian leu', words: 'RON LEU ROMANIA' },
+  { id: 'USDILS', name: 'US dollar / Israeli shekel', words: 'ILS SHEKEL ISRAEL' },
+  { id: 'USDPHP', name: 'US dollar / Philippine peso', words: 'PHP PESO PHILIPPINES' },
+  { id: 'USDMYR', name: 'US dollar / Malaysian ringgit', words: 'MYR RINGGIT MALAYSIA' },
+  { id: 'USDISK', name: 'US dollar / Icelandic krona', words: 'ISK KRONA ICELAND' },
+];
+const syntheticSymbols = new Set<string>();
+export const isSyntheticSymbol = (symbol: string) => syntheticSymbols.has(symbol);
+/** ECB currencies: daily rates only */
+export const isDailyOnly = (coin: Coin) => meta(coin).binance.startsWith('ECB:');
 /** the symbol of a Hyperliquid market ("xyz:SP500"), as stored in a coin's `binance` field */
 export const isHlSymbol = (symbol: string) => hlSymbols.has(symbol);
 
+/** search words of currencies and calculated markets */
+const EXTRA_WORDS = new Map<Coin, string>();
+const FX_NAMES: Record<string, string> = { EURUSD: 'Euro / US dollar', GBPUSD: 'British pound / US dollar', USDJPY: 'US dollar / Japanese yen', USDBRL: 'US dollar / Brazilian real' };
+
 /** Plain words people search with → extra words a market answers to. */
 const KEYWORDS: Record<string, string> = {
+  EURUSD: 'EUR EURO EURUSD',
+  GBPUSD: 'GBP POUND STERLING CABLE BRITISH',
+  USDJPY: 'JPY YEN JAPAN',
+  USDBRL: 'BRL REAL BRAZIL',
   XAU: 'GOLD',
   XAG: 'SILVER',
   XPT: 'PLATINUM',
@@ -60,6 +119,17 @@ const KEYWORDS: Record<string, string> = {
 };
 /** A plain word typed on its own → the market it means, when no coin has that name. */
 const ALIASES: Record<string, Coin> = {
+  EUR: 'EURUSD',
+  EURO: 'EURUSD',
+  GBP: 'GBPUSD',
+  POUND: 'GBPUSD',
+  JPY: 'USDJPY',
+  YEN: 'USDJPY',
+  USDTD: 'USDT.D',
+  BTCD: 'BTC.D',
+  ALTD: 'ALT.D',
+  USDCD: 'USDC.D',
+  DOLLARINDEX: 'DXY',
   GOLD: 'XAU',
   SILVER: 'XAG',
   PLATINUM: 'XPT',
@@ -92,8 +162,8 @@ export function searchRank(c: Coin, query: string): number {
   if (!q) return 1;
   const pn = plainName(c);
   if (c === q || pn === q || ALIASES[q.replace(/\s+/g, '')] === c) return 3;
-  const words = `${meta(c).name.toUpperCase()} ${KEYWORDS[c] ?? ''}`;
-  if (c.startsWith(q) || pn.startsWith(q) || (KEYWORDS[c] ?? '').split(' ').some((w) => w.startsWith(q)) || (q.length >= 3 && ` ${words} `.includes(` ${q}`))) return 2;
+  const words = `${meta(c).name.toUpperCase()} ${KEYWORDS[c] ?? EXTRA_WORDS.get(c) ?? ''}`;
+  if (c.startsWith(q) || pn.startsWith(q) || (KEYWORDS[c] ?? EXTRA_WORDS.get(c) ?? '').split(' ').some((w) => w.startsWith(q)) || (q.length >= 3 && ` ${words} `.includes(` ${q}`))) return 2;
   if (q.length >= 2 && (c.includes(q) || words.includes(q))) return 1;
   return 0;
 }
@@ -309,7 +379,7 @@ export async function loadUniverse() {
       const base: string = s.baseCoin;
       if (s.quoteCoin !== 'USDT' || s.status !== 'Trading' || s.contractType !== 'LinearPerpetual') continue;
       const type: string = s.symbolType ?? '';
-      if (type === 'stock' || type === 'ETF' || type === 'commodity') {
+      if (type === 'stock' || type === 'ETF' || type === 'commodity' || type === 'forex') {
         // a stock Binance also lists keeps Binance's feed; Bybit just gives it its full name
         const plain = base.replace(/STOCK$/, '');
         const known = universe.get(base) ?? universe.get(plain);
@@ -318,7 +388,7 @@ export async function loadUniverse() {
           continue;
         }
         const id = universe.has(plain) || !plain ? base : plain;
-        universe.set(id, { ...synth(id, s.priceScale != null ? +s.priceScale : null, 'bybit'), binance: s.symbol, bybit: s.symbol, asset: type === 'commodity' ? 'commodity' : 'stock', name: s.fullName || base });
+        universe.set(id, { ...synth(id, s.priceScale != null ? +s.priceScale : null, 'bybit'), binance: s.symbol, bybit: s.symbol, asset: type === 'commodity' ? 'commodity' : type === 'forex' ? 'forex' : 'stock', name: type === 'forex' ? FX_NAMES[id] ?? s.fullName ?? base : s.fullName || base });
         bybitOnly.add(s.symbol);
         bybitCoin.set(s.symbol, id);
         continue;
@@ -336,6 +406,24 @@ export async function loadUniverse() {
     publishUniverse();
   } catch {
     /* Binance coins only */
+  }
+  // currencies: live on Binance spot; calculated markets (DXY, dominance); the ECB's daily currencies
+  for (const f of SPOT_FX) {
+    if (universe.has(f.id)) continue;
+    universe.set(f.id, { ...synth(f.id, null, 'spot'), binance: f.symbol, bybit: f.symbol, asset: 'forex', name: f.name, bigLiq: Infinity });
+    spotSymbols.add(f.symbol);
+    EXTRA_WORDS.set(f.id, f.words);
+  }
+  for (const x of SYNTHETIC) {
+    universe.set(x.id, { ...synth(x.id, null, 'synthetic'), binance: x.symbol, bybit: x.symbol, asset: x.asset, name: x.name, bigLiq: Infinity, priceDecimals: x.id === 'DXY' ? 3 : 3 });
+    syntheticSymbols.add(x.symbol);
+    EXTRA_WORDS.set(x.id, x.words);
+  }
+  for (const f of ECB_LIST) {
+    if (universe.has(f.id)) continue;
+    universe.set(f.id, { ...synth(f.id, null, 'synthetic'), binance: `ECB:${f.id}`, bybit: `ECB:${f.id}`, asset: 'forex', name: `${f.name} (daily rate)`, bigLiq: Infinity });
+    syntheticSymbols.add(`ECB:${f.id}`);
+    EXTRA_WORDS.set(f.id, f.words);
   }
   // stock indexes from Hyperliquid
   for (const ix of HL_INDEXES) {

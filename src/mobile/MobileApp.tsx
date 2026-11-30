@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactElement } from 'react';
 import { fmtPct, fmtPrice } from '../lib/format';
 import { startMarket, useTicker } from '../lib/market';
+import { startSynthetic } from '../lib/synthetic';
 import type { Coin } from '../lib/symbols';
 import { Markets } from './Markets';
 import { MBoard } from './MBoard';
@@ -11,6 +12,7 @@ import './mobile.css';
 import { tap } from './shared';
 
 startMarket();
+startSynthetic();
 
 type Tab = 'markets' | 'chart' | 'map' | 'liqs' | 'board';
 

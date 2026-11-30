@@ -2,7 +2,9 @@ import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { CoinSearch } from './components/CoinSearch';
 import { CommandBar } from './components/CommandBar';
 import { ContextMenu, openMenu, Toast } from './components/ContextMenu';
+import { getPriceSource, onPriceSource, setPriceSource } from './lib/binance';
 import { ensureChanges } from './lib/changes';
+import { startSynthetic } from './lib/synthetic';
 import { arrow, dirClass, fmtPct, fmtPrice, fmtUsd } from './lib/format';
 import { useNow } from './lib/hooks';
 import { liqTotals, market, startMarket, useTicker } from './lib/market';
@@ -22,6 +24,7 @@ import { WatchlistWindow } from './windows/WatchlistWindow';
 import { restoreWorkspace, showChart, setArea, workspace, type Win, type WinKind } from './windows/workspace';
 
 startMarket();
+startSynthetic();
 // short-window history for every coin loads up front, so the heatmap's 5m / 15m / 1H / 4H are there the moment they're clicked
 ensureChanges();
 
@@ -139,6 +142,22 @@ function FullMapButtons() {
   );
 }
 
+/** Prices and charts from Binance futures (perpetual) or Binance spot. */
+function PriceSourceSwitch() {
+  const [src, setSrc] = useState(getPriceSource());
+  useEffect(() => onPriceSource(() => setSrc(getPriceSource())), []);
+  return (
+    <div className="seg src-switch" title="Where prices and charts come from. SPOT matches Binance's spot page; FUTURES is the perpetual contract (a few dollars apart on BTC).">
+      <button className={src === 'futures' ? 'on' : ''} onClick={() => setPriceSource('futures')}>
+        FUTURES
+      </button>
+      <button className={src === 'spot' ? 'on' : ''} onClick={() => setPriceSource('spot')}>
+        SPOT
+      </button>
+    </div>
+  );
+}
+
 function TopBar() {
   const now = useNow(1000);
   const conn = useStore(market, (s) => s.conn);
@@ -155,6 +174,7 @@ function TopBar() {
         <span className="muted">LIQ 1H</span> <span className="down">L {fmtUsd(h1.long)}</span> <span className="up">S {fmtUsd(h1.short)}</span>
       </div>
       <UndoRedo />
+      <PriceSourceSwitch />
       <FullMapButtons />
       <nav className="launch">
         {LAUNCH.map((b) => (
@@ -209,7 +229,8 @@ function Workspace() {
       if (!coinEl && !winEl && !t.closest('.ws')) return;
       e.preventDefault();
       const r = ref.current!.getBoundingClientRect();
-      openMenu(e.clientX, e.clientY, buildMenu(coinEl?.dataset.coin, winEl?.dataset.win, { x: Math.round(e.clientX - r.left), y: Math.round(e.clientY - r.top) }));
+      const inMap = t.closest('.fullmap') ? 'fullmap' : t.closest('.hm-map') ? winEl?.dataset.win : undefined;
+      openMenu(e.clientX, e.clientY, buildMenu(coinEl?.dataset.coin, winEl?.dataset.win, { x: Math.round(e.clientX - r.left), y: Math.round(e.clientY - r.top) }, inMap));
     };
     window.addEventListener('keydown', onKey);
     document.addEventListener('contextmenu', onMenu);
