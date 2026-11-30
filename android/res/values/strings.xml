@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Crammer</string>
+    <string name="widget_name">Crammer prices</string>
+    <string name="widget_desc">Live prices for up to 4 coins, updated every second. Resize it any way you like.</string>
+    <string name="widget_empty">Tap to choose your coins</string>
+</resources>

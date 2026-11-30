@@ -25,3 +25,8 @@ dist-ssr
 
 # local tooling
 .claude
+
+# Android app: the signing key never goes in the repo; APKs are published as release downloads
+android/crammer-release.keystore
+android/signing.pass
+*.apk

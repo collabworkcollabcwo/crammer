@@ -1,5 +1,18 @@
 # Crammer
 
+## 📲 Download for Android
+
+**[⬇ Download Crammer.apk](https://github.com/collabworkcollabcwo/crammer/releases/latest/download/Crammer.apk)** — the app plus a live home-screen price widget.
+
+1. Tap the link above on your phone and open the downloaded file.
+2. Android asks to allow installing from your browser: tap **Settings**, switch **Allow from this source** on, go back and tap **Install**.
+3. Add the widget: long-press an empty spot on the home screen → **Widgets** → **Crammer** → drag **Crammer prices** out, then pick up to 4 coins.
+4. When it asks to **keep prices live**, tap **Allow**, and allow notifications. That is what lets it update every second.
+
+No install needed just to look: the phone app also runs in the browser at **https://collabworkcollabcwo.github.io/crammer/**
+
+---
+
 Live crypto terminal for BTC, ETH and SOL, plus any of Binance's ~520 crypto perps. All data comes from free public exchange APIs; there are no keys or accounts.
 
 - **Desktop** (the CRAM terminal): TradingView-style charts, a squares heatmap, a good-vs-bad volume benchmark, a live liquidation tape and Hyperliquid markets. Windows open from a command line, like the Gödel terminal.
@@ -15,9 +28,19 @@ npm run dev
 - Code lives in `src/mobile/`; `src/main.tsx` picks the phone or desktop app at startup. The desktop app is untouched by it.
 - **Install it**: open the site in Chrome or Samsung Internet on Android, then menu → *Install app* / *Add to Home screen*. It installs as **Crammer** with the logo and opens full-screen. On iPhone: Share → *Add to Home Screen*.
 - **Board** tab: up to four coins you pick as big live tiles (squares or rows), updating every second, with an option to keep the screen on.
-- A true Android home-screen widget is not possible from a web app; that needs a native Android app.
+- A home-screen widget is not possible from a web app, so the Android app in `android/` provides it (see below).
 - App icons are generated from `public/icons/logo.svg` with `node scripts/make-icons.mjs`.
 - Pushing to `main` deploys to GitHub Pages (`.github/workflows/deploy.yml`).
+
+## Android app and widget (`android/`)
+
+A small native app (plain Java, no libraries, about 85 KB) that wraps the phone app and adds the widget.
+
+- **Widget**: up to 4 coins, resizable in both directions. It switches between side-by-side, stacked and 2×2 layouts and scales its text to the size you give it. Long-press it to change coins.
+- **Live prices**: `PriceService` holds one WebSocket to Binance futures (`<coin>@kline_1m` for the last price, `<coin>@miniTicker` for the 24h change) and redraws the widgets once a second. It runs as a foreground service, which is why there is a small ongoing notification.
+- **Battery**: the stream closes while the screen is off and reconnects when it turns on.
+- **Honest status**: the widget's footer is a system timer of how long ago the last price arrived. Android keeps it counting even if it stops the app, so a stale price never looks live.
+- **Build**: `cd android && ./build.sh` builds and signs `Crammer.apk` with the Android SDK command-line tools (no Gradle). The signing key is created on first build and is not in the repo; updates must be signed with the same key.
 
 ## Commands
 
