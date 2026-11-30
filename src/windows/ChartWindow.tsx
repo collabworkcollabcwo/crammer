@@ -598,7 +598,12 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
             hidden={hidden}
             onHidden={(h) => setWinProps(win.id, { drawHidden: h })}
             onClearAll={() => {
+              // clear() doesn't report a change, so save the empty list here (Ctrl+Z brings it back)
+              importing.current = true;
               dm.clear();
+              importing.current = false;
+              heldJson.current = '[]';
+              setWinProps(win.id, { drawings: { ...(win.props.drawings ?? {}), [coin]: '[]' } });
             }}
           />
         )}
