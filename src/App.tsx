@@ -1,0 +1,189 @@
+import { useEffect, useRef, useState, type ReactElement } from 'react';
+import { CoinSearch } from './components/CoinSearch';
+import { CommandBar } from './components/CommandBar';
+import { arrow, dirClass, fmtPct, fmtPrice, fmtUsd } from './lib/format';
+import { useNow } from './lib/hooks';
+import { liqTotals, market, startMarket, useTicker } from './lib/market';
+import { marketCap, useSupply } from './lib/mcap';
+import { useStore } from './lib/store';
+import { addMyCoin, removeMyCoin, useMyCoins, type Coin } from './lib/symbols';
+import { ChartWindow } from './windows/ChartWindow';
+import { execute } from './windows/commands';
+import { HeatmapWindow } from './windows/HeatmapWindow';
+import { HelpWindow } from './windows/HelpWindow';
+import { HyperliquidWindow } from './windows/HyperliquidWindow';
+import { LiquidationsWindow } from './windows/LiquidationsWindow';
+import { VolumeWindow } from './windows/VolumeWindow';
+import { WatchlistWindow } from './windows/WatchlistWindow';
+import { restoreWorkspace, showChart, setArea, workspace, type Win, type WinKind } from './windows/workspace';
+
+startMarket();
+
+const RENDER: Record<WinKind, (p: { win: Win; focused: boolean }) => ReactElement> = {
+  chart: ChartWindow,
+  heatmap: HeatmapWindow,
+  liq: LiquidationsWindow,
+  vol: VolumeWindow,
+  watch: WatchlistWindow,
+  hl: HyperliquidWindow,
+  help: HelpWindow,
+};
+
+function TickerStrip() {
+  const tickers = useStore(market, (s) => s.tickers);
+  const myCoins = useMyCoins();
+  const [adding, setAdding] = useState(false);
+  const supply = useSupply();
+  const compact = myCoins.length > 3;
+  return (
+    <div className="strip">
+      {myCoins.map((coin) => {
+        const t = tickers[coin];
+        const d = dirClass(t?.chgPct);
+        const mc = marketCap(supply, coin, t?.last);
+        return (
+          <div key={coin} className={`strip-item bg-${d} ${compact ? 'compact' : ''}`} onClick={(e) => showChart(coin, undefined, e.shiftKey)} title={`Show ${coin} on the chart (shift-click: new window)`}>
+            <span className="strip-coin">{coin}</span>
+            <span key={t?.ts} className={`strip-px ${t?.tick === 1 ? 'tick-up' : t?.tick === -1 ? 'tick-down' : ''}`}>
+              {fmtPrice(coin, t?.last)}
+            </span>
+            <span className={`strip-chg ${d}`}>
+              {arrow(t?.chgPct)} {fmtPct(t?.chgPct)}
+            </span>
+            {mc != null && (
+              <span className="strip-mc" title="Market cap">
+                MC {fmtUsd(mc)}
+              </span>
+            )}
+            {myCoins.length > 1 && (
+              <button
+                className="strip-x"
+                title={`Remove ${coin} from the bar`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  removeMyCoin(coin);
+                }}
+              >
+                ✕
+              </button>
+            )}
+          </div>
+        );
+      })}
+      <div className="strip-add-wrap">
+        <button className={`strip-add ${adding ? 'on' : ''}`} onClick={() => setAdding((v) => !v)} title="Search and add a coin">
+          ⌕ Add coin
+        </button>
+        {adding && (
+          <CoinSearch
+            className="strip-pop"
+            active={myCoins}
+            onPick={(c) => {
+              addMyCoin(c);
+              setAdding(false);
+            }}
+            onClose={() => setAdding(false)}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+const LAUNCH: { label: string; cmd: string; title: string }[] = [
+  { label: 'Chart', cmd: 'BTC G', title: 'BTC chart (or type ETH / SOL)' },
+  { label: 'Heatmap', cmd: 'HM', title: 'Volume & liquidation heatmap' },
+  { label: 'Volume', cmd: 'VOL', title: 'Good vs bad volume benchmark' },
+  { label: 'Liqs', cmd: 'LIQ', title: 'Live liquidations' },
+  { label: 'Watch', cmd: 'W', title: 'Watchlist' },
+  { label: 'Hyperliquid', cmd: 'HL', title: 'Hyperliquid' },
+  { label: 'Tile', cmd: 'TILE', title: 'Arrange windows in a grid' },
+  { label: 'Reset', cmd: 'RESET', title: 'Default layout' },
+  { label: '?', cmd: 'HELP', title: 'Help' },
+];
+
+function TopBar() {
+  const now = useNow(1000);
+  const conn = useStore(market, (s) => s.conn);
+  const liqs = useStore(market, (s) => s.liqs);
+  const h1 = liqTotals(liqs, null, now - 3_600_000);
+  const up = Object.values(conn).filter(Boolean).length;
+  return (
+    <header className="top">
+      <div className="brand">
+        <span className="brand-mark">◆</span> CRAM<span className="brand-dim">TERMINAL</span>
+      </div>
+      <TickerStrip />
+      <div className="top-liq" title="All liquidations, last hour (BTC+ETH+SOL)">
+        <span className="muted">LIQ 1H</span> <span className="down">L {fmtUsd(h1.long)}</span> <span className="up">S {fmtUsd(h1.short)}</span>
+      </div>
+      <nav className="launch">
+        {LAUNCH.map((b) => (
+          <button key={b.cmd} onClick={() => execute(b.cmd)} title={`${b.title}  —  ${b.cmd}`}>
+            {b.label}
+          </button>
+        ))}
+      </nav>
+      <div className="clock" title={`${up}/3 feeds connected`}>
+        <span className={`dot ${up === 3 ? 'ok' : up ? 'warn' : 'off'}`}>●</span>
+        {new Date(now).toLocaleTimeString('en-GB')}
+      </div>
+    </header>
+  );
+}
+
+/** Live price of the tracked coin (the current chart's) in the browser tab title. */
+function TabTitle() {
+  const tracked = useStore(workspace, (s) => {
+    const charts = s.wins.filter((w) => w.kind === 'chart');
+    const cur = charts.find((w) => w.id === s.focused) ?? [...charts].sort((a, b) => b.z - a.z)[0];
+    return (cur?.props.coin ?? 'BTC') as Coin;
+  });
+  const t = useTicker(tracked);
+  useEffect(() => {
+    document.title = t ? `${t.chgPct >= 0 ? '▲' : '▼'} ${fmtPrice(tracked, t.last)} ${tracked} ${fmtPct(t.chgPct)} · CRAM` : 'CRAM TERMINAL';
+  }, [t, tracked]);
+  return null;
+}
+
+function Workspace() {
+  const ref = useRef<HTMLDivElement>(null);
+  const { wins, focused } = useStore(workspace, (s) => s);
+  useEffect(() => {
+    const el = ref.current!;
+    // measure right away — ResizeObserver callbacks are paused while the tab is in the background
+    const r = el.getBoundingClientRect();
+    setArea(r.width, r.height);
+    restoreWorkspace();
+    const ro = new ResizeObserver(([e]) => setArea(e.contentRect.width, e.contentRect.height));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return (
+    <main className="ws" ref={ref}>
+      {wins.length === 0 && (
+        <div className="ws-empty">
+          <div className="ws-empty-title">No windows open</div>
+          <div>
+            Type <code>BTC</code>, <code>HM</code>, <code>LIQ</code> or <code>RESET</code> — or use the buttons above.
+          </div>
+        </div>
+      )}
+      {wins.map((w) => {
+        const C = RENDER[w.kind];
+        return <C key={w.id} win={w} focused={w.id === focused} />;
+      })}
+    </main>
+  );
+}
+
+export default function App() {
+  return (
+    <div className="app">
+      <TabTitle />
+      <TopBar />
+      <CommandBar />
+      <Workspace />
+    </div>
+  );
+}

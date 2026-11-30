@@ -1,0 +1,364 @@
+/**
+ * Live market feed: tickers, funding, open interest (Binance USDⓈ-M perps)
+ * + liquidations aggregated from Binance, Bybit and OKX.
+ */
+import { BINANCE_WS, fetchOpenInterest } from './binance';
+import { startMcap } from './mcap';
+import { useMemo } from 'react';
+import { createStore, useStore } from './store';
+import { coinsStore, getMyCoins, loadUniverse, meta, pairParts, type Coin } from './symbols';
+import { reconnectingWs } from './ws';
+
+export interface Ticker {
+  last: number;
+  open24: number;
+  high24: number;
+  low24: number;
+  chgPct: number;
+  quoteVol24: number;
+  /** direction of the latest tick, for flashing */
+  tick: 1 | -1 | 0;
+  ts: number;
+}
+
+export interface Funding {
+  rate: number; // per 8h, fraction
+  next: number;
+  mark: number;
+  index: number;
+}
+
+export type Exch = 'BIN' | 'BYB' | 'OKX';
+export interface Liq {
+  id: string;
+  ts: number;
+  coin: Coin;
+  exch: Exch;
+  /** which positions got liquidated */
+  side: 'long' | 'short';
+  price: number;
+  usd: number;
+}
+
+export interface MarketState {
+  tickers: Partial<Record<Coin, Ticker>>;
+  funding: Partial<Record<Coin, Funding>>;
+  oi: Partial<Record<Coin, number>>; // open interest in coins (× price for USD)
+  conn: Record<'binance' | 'bybit' | 'okx', boolean>;
+  liqs: Liq[]; // ascending by ts, last 24h
+  liqSince: number; // earliest ts we have coverage for
+}
+
+export const market = createStore<MarketState>({
+  tickers: {},
+  funding: {},
+  oi: {},
+  conn: { binance: false, bybit: false, okx: false },
+  liqs: [],
+  liqSince: Date.now(),
+});
+
+/** Ticker of a pair (ETH/BTC) from its two USDT tickers. */
+export function pairTicker(a: Ticker | undefined, b: Ticker | undefined): Ticker | undefined {
+  if (!a || !b || !b.last) return undefined;
+  const last = a.last / b.last;
+  const open = a.open24 && b.open24 ? a.open24 / b.open24 : last;
+  return { last, open24: open, high24: Math.max(last, open), low24: Math.min(last, open), chgPct: open ? (last / open - 1) * 100 : 0, quoteVol24: a.quoteVol24, tick: 0, ts: Math.max(a.ts, b.ts) };
+}
+
+/** Live ticker for a coin or a pair. */
+export function useTicker(coin: Coin): Ticker | undefined {
+  const pp = pairParts(coin);
+  const a = useStore(market, (s) => s.tickers[pp ? pp[0] : coin]);
+  const b = useStore(market, (s) => (pp ? s.tickers[pp[1]] : undefined));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useMemo(() => (pp ? pairTicker(a, b) : a), [a, b, coin]);
+}
+
+const DAY = 86_400_000;
+const LS_KEY = 'term.liqs.v1';
+
+/* ---------------- liquidation buffer ---------------- */
+
+const seen = new Set<string>();
+let pending: Liq[] = [];
+const liqListeners = new Set<(l: Liq) => void>();
+
+/** Subscribe to individual liquidations as they arrive (used by charts for markers). */
+export function onLiq(fn: (l: Liq) => void) {
+  liqListeners.add(fn);
+  return () => liqListeners.delete(fn);
+}
+
+function pushLiq(l: Liq, live = true) {
+  // only keep liquidations for the coins in the ticker bar, so storage stays small
+  if (!isFinite(l.usd) || l.usd <= 0 || seen.has(l.id) || !getMyCoins().includes(l.coin)) return;
+  seen.add(l.id);
+  pending.push(l);
+  if (live) liqListeners.forEach((fn) => fn(l));
+}
+
+function flushLiqs() {
+  if (!pending.length) return;
+  const cutoff = Date.now() - DAY;
+  const add = pending;
+  pending = [];
+  market.set((s) => {
+    const merged = s.liqs.concat(add).filter((l) => l.ts >= cutoff);
+    merged.sort((a, b) => a.ts - b.ts);
+    return { liqs: merged };
+  });
+}
+
+function persistLiqs() {
+  try {
+    const { liqs, liqSince } = market.get();
+    localStorage.setItem(LS_KEY, JSON.stringify({ liqSince, liqs }));
+  } catch {
+    /* storage full — not critical */
+  }
+}
+
+function restoreLiqs() {
+  try {
+    const raw = localStorage.getItem(LS_KEY);
+    if (!raw) return;
+    const { liqs, liqSince } = JSON.parse(raw) as { liqs: Liq[]; liqSince: number };
+    const cutoff = Date.now() - DAY;
+    const keep = liqs.filter((l) => l.ts >= cutoff);
+    keep.forEach((l) => seen.add(l.id));
+    market.set({ liqs: keep, liqSince: Math.max(liqSince, cutoff) });
+  } catch {
+    /* ignore corrupt cache */
+  }
+}
+
+/* ---------------- Binance ---------------- */
+
+/** "DOGEUSDT" → "DOGE"; other quote assets are ignored. */
+const binToCoin = (sym: string): Coin | null => (typeof sym === 'string' && sym.endsWith('USDT') ? sym.slice(0, -4) : null);
+
+function startBinance() {
+  // all-market streams: every perp's price, funding and liquidations in one socket
+  const streams = ['!miniTicker@arr', '!markPrice@arr@1s', '!forceOrder@arr'].join('/');
+  return reconnectingWs({
+    url: `${BINANCE_WS}?streams=${streams}`,
+    onStatus: (up) => market.set((s) => ({ conn: { ...s.conn, binance: up } })),
+    onMessage: (m) => {
+      const { stream, data } = m;
+      if (!stream || !data) return;
+      if (stream.startsWith('!miniTicker')) {
+        const arr = Array.isArray(data) ? data : [data];
+        market.set((s) => {
+          const tickers = { ...s.tickers };
+          for (const d of arr) {
+            const coin = binToCoin(d.s);
+            if (!coin) continue;
+            const prev = tickers[coin];
+            const last = +d.c;
+            const open = +d.o;
+            const tick: Ticker['tick'] = prev ? (last > prev.last ? 1 : last < prev.last ? -1 : prev.tick) : 0;
+            tickers[coin] = { last, open24: open, high24: +d.h, low24: +d.l, chgPct: open ? ((last - open) / open) * 100 : 0, quoteVol24: +d.q, tick, ts: d.E };
+          }
+          return { tickers };
+        });
+      } else if (stream.startsWith('!markPrice')) {
+        const arr = Array.isArray(data) ? data : [data];
+        const upd: Partial<Record<Coin, Funding>> = {};
+        for (const d of arr) {
+          const coin = binToCoin(d.s);
+          if (coin) upd[coin] = { rate: +d.r, next: d.T, mark: +d.p, index: +d.i };
+        }
+        if (Object.keys(upd).length) market.set((s) => ({ funding: { ...s.funding, ...upd } }));
+      } else if (stream.startsWith('!forceOrder')) {
+        const evs = Array.isArray(data) ? data : [data];
+        for (const ev of evs) {
+          const o = ev.o;
+          const coin = o && binToCoin(o.s);
+          if (!coin) continue;
+          const price = +o.ap || +o.p;
+          const qty = +o.z || +o.q;
+          pushLiq({ id: `BIN-${o.T}-${o.s}-${o.q}`, ts: o.T, coin, exch: 'BIN', side: o.S === 'SELL' ? 'long' : 'short', price, usd: price * qty });
+        }
+      }
+    },
+  });
+}
+
+/* ---------------- Bybit ---------------- */
+
+function startBybit() {
+  return reconnectingWs({
+    url: 'wss://stream.bybit.com/v5/public/linear',
+    ping: { every: 20_000, payload: JSON.stringify({ op: 'ping' }) },
+    onStatus: (up) => market.set((s) => ({ conn: { ...s.conn, bybit: up } })),
+    onOpen: (ws) => ws.send(JSON.stringify({ op: 'subscribe', args: getMyCoins().map((c) => `allLiquidation.${meta(c).bybit}`) })),
+    onMessage: (m) => {
+      if (!m.topic?.startsWith('allLiquidation') || !Array.isArray(m.data)) return;
+      for (const d of m.data) {
+        const coin = binToCoin(d.s);
+        if (!coin) continue;
+        const price = +d.p;
+        // Bybit: S = "Buy" means a long position was liquidated
+        pushLiq({ id: `BYB-${d.T}-${d.s}-${d.v}-${d.p}`, ts: d.T, coin, exch: 'BYB', side: d.S === 'Buy' ? 'long' : 'short', price, usd: price * +d.v });
+      }
+    },
+  });
+}
+
+/* ---------------- OKX ---------------- */
+
+const okxToCoin = (inst: string): Coin | null => (typeof inst === 'string' && inst.endsWith('-USDT-SWAP') ? inst.slice(0, -10) : null);
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function okxDetailToLiq(coin: Coin, d: any): Liq {
+  const price = +d.bkPx;
+  const isLong = d.posSide === 'long' || (d.posSide === 'net' && d.side === 'sell');
+  return {
+    id: `OKX-${d.ts}-${coin}-${d.sz}-${d.bkPx}`,
+    ts: +d.ts,
+    coin,
+    exch: 'OKX',
+    side: isLong ? 'long' : 'short',
+    price,
+    usd: price * +d.sz * meta(coin).okxCtVal,
+  };
+}
+
+function startOkx() {
+  return reconnectingWs({
+    url: 'wss://ws.okx.com/ws/v5/public',
+    ping: { every: 25_000, payload: 'ping' },
+    onStatus: (up) => market.set((s) => ({ conn: { ...s.conn, okx: up } })),
+    onOpen: (ws) => ws.send(JSON.stringify({ op: 'subscribe', args: [{ channel: 'liquidation-orders', instType: 'SWAP' }] })),
+    onMessage: (m) => {
+      if (m.arg?.channel !== 'liquidation-orders' || !Array.isArray(m.data)) return;
+      for (const row of m.data) {
+        const coin = okxToCoin(row.instId);
+        if (!coin) continue;
+        for (const d of row.details ?? []) pushLiq(okxDetailToLiq(coin, d));
+      }
+    },
+  });
+}
+
+/** OKX is the only major venue with free liquidation history — backfill up to 24h of it. */
+async function backfillOkx(coins: Coin[]) {
+  const cutoff = Date.now() - DAY;
+  let earliest = Date.now();
+  for (const coin of coins) {
+    const c = meta(coin);
+    let after: number | undefined;
+    for (let page = 0; page < 40; page++) {
+      const q = new URLSearchParams({ instType: 'SWAP', uly: c.okx.replace('-SWAP', ''), state: 'filled', limit: '100' });
+      if (!getMyCoins().includes(coin)) break;
+      if (after) q.set('after', String(after));
+      try {
+        const res = await fetch(`https://www.okx.com/api/v5/public/liquidation-orders?${q}`);
+        const j = await res.json();
+        const details = (j.data?.[0]?.details ?? []) as { ts: string }[];
+        if (j.code !== '0' || !details.length) break;
+        details.forEach((d) => pushLiq(okxDetailToLiq(c.coin, d), false));
+        const oldest = Math.min(...details.map((d) => +d.ts));
+        earliest = Math.min(earliest, oldest);
+        if (oldest < cutoff || details.length < 100) break;
+        after = oldest;
+      } catch {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    flushLiqs();
+  }
+  if (coins.length > 1) market.set((s) => ({ liqSince: Math.max(cutoff, Math.min(s.liqSince, earliest)) }));
+}
+
+/* ---------------- REST pollers ---------------- */
+
+/** Coins outside "my coins" that a window is showing (e.g. the watchlist's top gainers). */
+let oiExtra: Coin[] = [];
+export function setOiExtra(coins: Coin[]) {
+  const fresh = coins.some((c) => !oiExtra.includes(c));
+  oiExtra = coins.slice(0, 30);
+  if (fresh && started) pollOi();
+}
+
+async function pollOi() {
+  await Promise.all(
+    [...new Set([...getMyCoins(), ...oiExtra])].map(async (coin) => {
+      try {
+        const oiCoins = await fetchOpenInterest(meta(coin).binance);
+        market.set((s) => ({ oi: { ...s.oi, [coin]: oiCoins } }));
+      } catch {
+        /* retry next poll */
+      }
+    }),
+  );
+}
+
+/** One REST call for every perp's 24h stats, so prices show before the websocket's first tick. */
+async function seedTickers() {
+  try {
+    const res = await fetch('https://fapi.binance.com/fapi/v1/ticker/24hr');
+    const rows = (await res.json()) as { symbol: string; lastPrice: string; openPrice: string; highPrice: string; lowPrice: string; priceChangePercent: string; quoteVolume: string }[];
+    market.set((s) => {
+      const tickers = { ...s.tickers };
+      for (const r of rows) {
+        const coin = binToCoin(r.symbol);
+        if (!coin || tickers[coin]) continue;
+        tickers[coin] = { last: +r.lastPrice, open24: +r.openPrice, high24: +r.highPrice, low24: +r.lowPrice, chgPct: +r.priceChangePercent, quoteVol24: +r.quoteVolume, tick: 0, ts: Date.now() };
+      }
+      return { tickers };
+    });
+  } catch {
+    /* websocket will fill it */
+  }
+}
+
+/* ---------------- boot ---------------- */
+
+let started = false;
+export function startMarket() {
+  if (started) return;
+  started = true;
+  loadUniverse();
+  startMcap();
+  restoreLiqs();
+  seedTickers();
+  startBinance();
+  let stopBybit = startBybit();
+  startOkx();
+  backfillOkx(getMyCoins());
+  // when coins are added to the ticker bar: fetch their liquidation history + OI and resubscribe Bybit
+  let prevCoins = getMyCoins();
+  coinsStore.subscribe(() => {
+    const now = getMyCoins();
+    if (now === prevCoins) return;
+    const added = now.filter((c) => !prevCoins.includes(c));
+    prevCoins = now;
+    if (!added.length) return;
+    stopBybit();
+    stopBybit = startBybit();
+    backfillOkx(added);
+    pollOi();
+  });
+  pollOi();
+  setInterval(pollOi, 30_000);
+  setInterval(flushLiqs, 500);
+  setInterval(persistLiqs, 10_000);
+  window.addEventListener('beforeunload', persistLiqs);
+}
+
+/** Sum liquidations for a coin over a window. */
+export function liqTotals(liqs: Liq[], coin: Coin | null, sinceMs: number) {
+  let long = 0;
+  let short = 0;
+  for (let i = liqs.length - 1; i >= 0; i--) {
+    const l = liqs[i];
+    if (l.ts < sinceMs) break;
+    if (coin && l.coin !== coin) continue;
+    if (l.side === 'long') long += l.usd;
+    else short += l.usd;
+  }
+  return { long, short, total: long + short };
+}

@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <clipPath id="disc"><circle cx="256" cy="256" r="232"/></clipPath>
+    <clipPath id="mouthClip"><ellipse cx="256" cy="316" rx="78" ry="48"/></clipPath>
+  </defs>
+  <!-- red badge background -->
+  <circle cx="256" cy="256" r="236" fill="#DE2726" stroke="#1A1A1A" stroke-width="8"/>
+  <g clip-path="url(#disc)" stroke-linecap="round" stroke-linejoin="round">
+    <!-- shirt -->
+    <path d="M 30 512 L 30 480 C 80 424 150 402 205 396 L 240 402 L 272 402 L 307 396 C 362 402 432 424 482 480 L 482 512 Z" fill="#A9D9F2" stroke="#1A1A1A" stroke-width="10"/>
+    <!-- neck -->
+    <rect x="217" y="320" width="78" height="92" rx="14" fill="#F6BE8C" stroke="#1A1A1A" stroke-width="10"/>
+    <!-- open collar wings -->
+    <path d="M 216 396 L 186 436 L 246 414 Z" fill="#E9F6FE" stroke="#1A1A1A" stroke-width="8"/>
+    <path d="M 296 396 L 326 436 L 266 414 Z" fill="#E9F6FE" stroke="#1A1A1A" stroke-width="8"/>
+    <!-- loose dark tie, askew -->
+    <path d="M 250 436 L 280 430 L 298 496 L 256 502 Z" fill="#343E5C" stroke="#1A1A1A" stroke-width="8"/>
+    <path d="M 243 412 L 273 407 L 279 433 L 249 439 Z" fill="#3D4970" stroke="#1A1A1A" stroke-width="8"/>
+    <!-- head -->
+    <path d="M 256 92 C 172 92 134 150 134 232 C 134 302 162 392 256 392 C 350 392 378 302 378 232 C 378 150 340 92 256 92 Z" fill="#F6BE8C" stroke="#1A1A1A" stroke-width="10"/>
+    <!-- ears -->
+    <ellipse cx="130" cy="244" rx="23" ry="33" fill="#F6BE8C" stroke="#1A1A1A" stroke-width="10"/>
+    <ellipse cx="382" cy="244" rx="23" ry="33" fill="#F6BE8C" stroke="#1A1A1A" stroke-width="10"/>
+    <path d="M 124 232 C 132 238 133 250 127 258" fill="none" stroke="#1A1A1A" stroke-width="6"/>
+    <path d="M 388 232 C 380 238 379 250 385 258" fill="none" stroke="#1A1A1A" stroke-width="6"/>
+    <!-- short dark side hair above ears -->
+    <path d="M 163 172 C 146 192 137 216 136 246 L 137 272 C 147 267 158 262 166 256 C 155 232 153 196 168 178 Z" fill="#26262B" stroke="#1A1A1A" stroke-width="8"/>
+    <path d="M 349 172 C 366 192 375 216 376 246 L 375 272 C 365 267 354 262 346 256 C 357 232 359 196 344 178 Z" fill="#26262B" stroke="#1A1A1A" stroke-width="8"/>
+    <!-- shiny bald crown gleam -->
+    <path d="M 192 130 C 212 108 238 100 264 102" fill="none" stroke="#FFFFFF" stroke-width="12" opacity="0.9"/>
+    <circle cx="286" cy="108" r="7" fill="#FFFFFF" opacity="0.9"/>
+    <!-- manic eyebrows flying up -->
+    <path d="M 148 168 L 228 188 L 234 166 L 158 140 Z" fill="#1A1A1A" stroke="#1A1A1A" stroke-width="6"/>
+    <path d="M 364 168 L 284 188 L 278 166 L 354 140 Z" fill="#1A1A1A" stroke="#1A1A1A" stroke-width="6"/>
+    <!-- wide intense eyes -->
+    <ellipse cx="204" cy="207" rx="27" ry="29" fill="#FFFFFF" stroke="#1A1A1A" stroke-width="8"/>
+    <ellipse cx="308" cy="207" rx="27" ry="29" fill="#FFFFFF" stroke="#1A1A1A" stroke-width="8"/>
+    <circle cx="209" cy="211" r="10" fill="#1A1A1A"/>
+    <circle cx="303" cy="211" r="10" fill="#1A1A1A"/>
+    <!-- nose -->
+    <path d="M 256 214 C 246 230 234 238 234 244 Q 234 250 241 250 L 271 250 Q 278 250 278 244 C 278 238 266 230 256 214 Z" fill="#E8A468" stroke="#1A1A1A" stroke-width="8"/>
+    <!-- huge screaming mouth -->
+    <ellipse cx="256" cy="316" rx="84" ry="54" fill="#6E101E" stroke="#1A1A1A" stroke-width="10"/>
+    <g clip-path="url(#mouthClip)">
+      <rect x="172" y="262" width="168" height="36" fill="#FFFFFF" stroke="#1A1A1A" stroke-width="6"/>
+      <path d="M 204 264 L 204 296 M 230 264 L 230 296 M 256 264 L 256 296 M 282 264 L 282 296 M 308 264 L 308 296" stroke="#1A1A1A" stroke-width="5" fill="none"/>
+      <ellipse cx="256" cy="312" rx="9" ry="13" fill="#B03246"/>
+      <ellipse cx="256" cy="384" rx="64" ry="48" fill="#E24E60" stroke="#1A1A1A" stroke-width="8"/>
+      <path d="M 256 344 L 256 366" stroke="#A32536" stroke-width="6" fill="none"/>
+    </g>
+    <!-- sweat drops -->
+    <path transform="translate(120 112) rotate(-24)" d="M 0 -20 C 7 -8 13 2 13 9 A 13 13 0 1 1 -13 9 C -13 2 -7 -8 0 -20 Z" fill="#BFE7FB" stroke="#1A1A1A" stroke-width="6"/>
+    <path transform="translate(398 134) rotate(22)" d="M 0 -20 C 7 -8 13 2 13 9 A 13 13 0 1 1 -13 9 C -13 2 -7 -8 0 -20 Z" fill="#BFE7FB" stroke="#1A1A1A" stroke-width="6"/>
+    <path transform="translate(414 296) rotate(38)" d="M 0 -20 C 7 -8 13 2 13 9 A 13 13 0 1 1 -13 9 C -13 2 -7 -8 0 -20 Z" fill="#BFE7FB" stroke="#1A1A1A" stroke-width="6"/>
+    <!-- motion lines -->
+    <path d="M 92 176 L 122 188 M 84 224 L 104 228 M 100 290 L 122 284" stroke="#1A1A1A" stroke-width="9" fill="none"/>
+    <path d="M 428 190 L 398 200 M 438 240 L 414 242" stroke="#1A1A1A" stroke-width="9" fill="none"/>
+  </g>
+</svg>

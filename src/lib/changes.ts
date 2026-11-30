@@ -1,0 +1,199 @@
+/**
+ * % change and $ volume over short windows (5m / 15m / 1h / 4h) for every liquid coin.
+ *
+ * Binance only streams 24h numbers for all markets, so for shorter windows we keep our own history
+ * per coin, seeded from klines: 1m bars for the last 20 minutes and 5m bars for the last ~4 hours.
+ * Prices are then extended with a live sample every 15 seconds from the ticker stream; volumes are
+ * refreshed from klines once a minute while a volume view is open.
+ * Loading starts the first time a short window is actually requested.
+ */
+import { market, type Ticker } from './market';
+import { MOVER_MIN_VOL, NOT_MOVERS } from './movers';
+import { createStore, useStore } from './store';
+import { coinsStore, meta, type Coin } from './symbols';
+
+export type ChangeTf = '5m' | '15m' | '1h' | '4h' | '24h';
+export const CHANGE_TFS: ChangeTf[] = ['5m', '15m', '1h', '4h', '24h'];
+export const CHANGE_TF_LABEL: Record<ChangeTf, string> = { '5m': '5m', '15m': '15m', '1h': '1H', '4h': '4H', '24h': '24H' };
+const TF_MS: Record<Exclude<ChangeTf, '24h'>, number> = { '5m': 300_000, '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000 };
+/** % move that gets the full color on the map, per window */
+export const CHANGE_CAP: Record<ChangeTf, number> = { '5m': 3, '15m': 5, '1h': 8, '4h': 15, '24h': 40 };
+
+type BarKind = '1m' | '5m';
+/** which bars a window is summed from, and how many of them */
+const VOL_SRC: Record<Exclude<ChangeTf, '24h'>, [BarKind, number]> = { '5m': ['1m', 5], '15m': ['1m', 15], '1h': ['5m', 12], '4h': ['5m', 48] };
+const BAR_LIMIT: Record<BarKind, number> = { '1m': 21, '5m': 50 };
+
+interface Bars {
+  t: number[]; // bar open time, ascending
+  o: number[]; // open price
+  q: number[]; // $ traded
+  b: number[]; // $ bought by takers (aggressive buyers)
+}
+interface Series {
+  t: number[]; // price points, ascending ms
+  p: number[];
+  bars: Partial<Record<BarKind, Bars>>;
+}
+const series = new Map<Coin, Series>();
+
+export const changesStore = createStore({ loaded: 0, total: 0, loading: false, version: 0 });
+export const useChangesProgress = () => useStore(changesStore, (s) => s);
+
+const KEEP_MS = 4 * 3_600_000 + 20 * 60_000;
+const SAMPLE_MS = 15_000;
+const BATCH = 16;
+
+function priceAt(s: Series, t: number): number | null {
+  if (!s.t.length || s.t[0] > t) return null;
+  let lo = 0;
+  let hi = s.t.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (s.t[mid] <= t) lo = mid;
+    else hi = mid - 1;
+  }
+  return s.p[lo];
+}
+
+/** % change of a coin over a window; null while its history hasn't loaded. */
+export function changePct(coin: Coin, tf: ChangeTf, ticker: Ticker | undefined): number | null {
+  if (!ticker) return null;
+  if (tf === '24h') return ticker.chgPct;
+  const s = series.get(coin);
+  if (!s) return null;
+  const ref = priceAt(s, Date.now() - TF_MS[tf]);
+  return ref ? (ticker.last / ref - 1) * 100 : null;
+}
+
+/** $ traded over a window (and how much of it was aggressive buying); null while loading. */
+export function volumeOver(coin: Coin, tf: ChangeTf, ticker: Ticker | undefined): { usd: number; buy: number | null } | null {
+  if (tf === '24h') return ticker ? { usd: ticker.quoteVol24, buy: null } : null;
+  const [kind, n] = VOL_SRC[tf];
+  const bars = series.get(coin)?.bars[kind];
+  if (!bars || !bars.q.length) return null;
+  let usd = 0;
+  let buy = 0;
+  for (let i = Math.max(0, bars.q.length - n); i < bars.q.length; i++) {
+    usd += bars.q[i];
+    buy += bars.b[i];
+  }
+  return { usd, buy };
+}
+
+async function fetchBars(symbol: string, kind: BarKind): Promise<Bars> {
+  const res = await fetch(`https://fapi.binance.com/fapi/v1/klines?symbol=${symbol}&interval=${kind}&limit=${BAR_LIMIT[kind]}`);
+  if (!res.ok) throw new Error(String(res.status));
+  const rows = (await res.json()) as (string | number)[][];
+  return { t: rows.map((r) => +r[0]), o: rows.map((r) => +r[1]), q: rows.map((r) => +r[7]), b: rows.map((r) => +r[10]) };
+}
+
+async function loadCoin(coin: Coin) {
+  const sym = meta(coin).binance;
+  const [m5, m1] = await Promise.all([fetchBars(sym, '5m'), fetchBars(sym, '1m')]);
+  // price points: 5m opens for the older part, 1m opens for the last 20 minutes
+  const cut = m1.t.length ? m1.t[0] : Infinity;
+  const t: number[] = [];
+  const p: number[] = [];
+  m5.t.forEach((x, i) => {
+    if (x < cut) {
+      t.push(x);
+      p.push(m5.o[i]);
+    }
+  });
+  m1.t.forEach((x, i) => {
+    t.push(x);
+    p.push(m1.o[i]);
+  });
+  series.set(coin, { t, p, bars: { '1m': m1, '5m': m5 } });
+}
+
+function wanted(): Coin[] {
+  const tickers = market.get().tickers;
+  return coinsStore
+    .get()
+    .all.filter((c) => !NOT_MOVERS.has(c) && (tickers[c]?.quoteVol24 ?? 0) >= MOVER_MIN_VOL && !series.has(c))
+    .sort((a, b) => tickers[b]!.quoteVol24 - tickers[a]!.quoteVol24);
+}
+
+/** Run `job` over coins in small parallel batches; stops early if a whole batch fails (rate limit). */
+async function inBatches(coins: Coin[], job: (c: Coin) => Promise<void>, onBatch: (ok: number) => void) {
+  for (let i = 0; i < coins.length; i += BATCH) {
+    const results = await Promise.allSettled(coins.slice(i, i + BATCH).map(job));
+    const ok = results.filter((r) => r.status === 'fulfilled').length;
+    onBatch(ok);
+    if (ok === 0) break;
+    await new Promise((r) => setTimeout(r, 120));
+  }
+}
+
+let busy = false;
+async function backfill() {
+  if (busy) return;
+  const todo = wanted();
+  if (!todo.length) return;
+  busy = true;
+  changesStore.set((s) => ({ loading: true, total: s.loaded + todo.length }));
+  await inBatches(todo, loadCoin, (ok) => changesStore.set((s) => ({ loaded: s.loaded + ok, version: s.version + 1 })));
+  busy = false;
+  changesStore.set({ loading: false });
+}
+
+function sample() {
+  const now = Date.now();
+  const tickers = market.get().tickers;
+  for (const [coin, s] of series) {
+    const t = tickers[coin];
+    if (!t) continue;
+    s.t.push(now);
+    s.p.push(t.last);
+    // drop history older than the longest window
+    let drop = 0;
+    while (drop < s.t.length - 1 && s.t[drop + 1] < now - KEEP_MS) drop++;
+    if (drop) {
+      s.t.splice(0, drop);
+      s.p.splice(0, drop);
+    }
+  }
+}
+
+let started = false;
+/** Call when a short window is needed. Safe to call repeatedly. */
+export function ensureChanges() {
+  if (started) return;
+  started = true;
+  backfill();
+  setInterval(sample, SAMPLE_MS);
+  // pick up coins that appear later (new listings, or volume crossing the threshold) and retry failures
+  setInterval(backfill, 3 * 60_000);
+  // on a cold start the coin list / first tickers may not be in yet → retry until something loads
+  const retry = setInterval(() => {
+    if (series.size || busy) clearInterval(retry);
+    else backfill();
+  }, 2500);
+}
+
+let refreshing = false;
+async function refreshVolumes(kind: BarKind) {
+  if (refreshing || busy || !series.size) return;
+  refreshing = true;
+  await inBatches(
+    [...series.keys()],
+    async (coin) => {
+      const bars = await fetchBars(meta(coin).binance, kind);
+      const s = series.get(coin);
+      if (s) s.bars[kind] = bars;
+    },
+    () => changesStore.set((s) => ({ version: s.version + 1 })),
+  );
+  refreshing = false;
+}
+
+/** Keep a window's volumes fresh (one refresh a minute) while a volume view is open. Returns a stop function. */
+export function keepVolumesFresh(tf: ChangeTf): () => void {
+  if (tf === '24h') return () => {};
+  ensureChanges();
+  const kind = VOL_SRC[tf][0];
+  const timer = setInterval(() => refreshVolumes(kind), 60_000);
+  return () => clearInterval(timer);
+}
