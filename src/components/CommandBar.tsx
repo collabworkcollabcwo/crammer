@@ -129,7 +129,6 @@ export function CommandBar() {
               <div
                 key={s.cmd}
                 className={`cmd-sugg ${i === sel ? 'sel' : ''}`}
-                onMouseEnter={() => setSel(i)}
                 onMouseDown={(e) => {
                   e.preventDefault();
                   run(s.cmd);

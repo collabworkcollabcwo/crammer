@@ -272,8 +272,13 @@ body.dragging * {
   white-space: nowrap;
   cursor: pointer;
 }
+/* the mouse only highlights; the keyboard choice (↑↓) keeps its own mark */
+.cmd-sugg:hover {
+  background: #171c24;
+}
 .cmd-sugg.sel {
   background: #1d1608;
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 .cmd-sugg-cmd {
   flex-shrink: 0;

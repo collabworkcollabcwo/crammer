@@ -26,5 +26,5 @@ const root = createRoot(document.getElementById('root')!);
 
 // installable app: a service worker is what lets phones offer "Install app" (production builds only)
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-  window.addEventListener('load', () => navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch(() => {}));
+  window.addEventListener('load', () => navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`, { updateViaCache: 'none' }).then((reg) => reg.update()).catch(() => {}));
 }
