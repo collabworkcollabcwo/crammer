@@ -1,38 +1,68 @@
 import { CandlestickSeries, ColorType, createChart, CrosshairMode, HistogramSeries, LineSeries, LineStyle, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts';
-import { useEffect, useRef, useState } from 'react';
-import { BINANCE_WS, fetchKlines, wsKlineToCandle, type Candle } from '../lib/binance';
-import { fmtPct, fmtPrice, fmtUsd } from '../lib/format';
-import { ema, rsi } from '../lib/indicators';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { BINANCE_SPOT_WS, BINANCE_WS, fetchKlines, fetchPairKlines, ratioCandle, tradeTo1s, uses1sTrades, wsKlineToCandle, type Candle } from '../lib/binance';
+import { fmtPct, fmtPrice, fmtTime, fmtUsd } from '../lib/format';
+import { computeIndicator, DEFAULT_INDICATORS, IND_DEFS, indLabel, knownSpecs, makeSpec, searchIndicators, type IndSpec, type IndType } from '../lib/indicators';
 import { market, setOiExtra, useTicker } from '../lib/market';
 import { marketCap, useSupply } from '../lib/mcap';
 import { useStore } from '../lib/store';
-import { meta, useMyCoins, type Coin, type Interval } from '../lib/symbols';
-import { alpha, BORDER, DOWN, GRID, MONO, MUTED, toChartTime, UP } from '../lib/theme';
+import { INTERVAL_LABEL, INTERVALS, isSpotInterval, meta, pairParts, useMyCoins, type Coin, type Interval } from '../lib/symbols';
+import { alpha, BG, BORDER, DOWN, GRID, MONO, MUTED, toChartTime, UP } from '../lib/theme';
+import { LOOKBACK, VERDICT_INFO, verdictText, verdictTone, volumeStats, type VolStat } from '../lib/volume';
 import { reconnectingWs } from '../lib/ws';
 import { Chips, CoinSheet, Pct, Star, tap } from './shared';
 
-const TFS: { id: Interval; label: string }[] = [
-  { id: '1m', label: '1m' },
-  { id: '5m', label: '5m' },
-  { id: '15m', label: '15m' },
-  { id: '1h', label: '1H' },
-  { id: '4h', label: '4H' },
-  { id: '1d', label: '1D' },
-];
-const BG = '#07090c';
-const EMA_FAST = '#4ea1ff';
-const EMA_SLOW = '#c792ea';
-const RSI_COLOR = '#e5c07b';
+/*
+ * The phone chart. It is the same chart as the desktop one (src/windows/ChartWindow.tsx):
+ * same timeframes, same indicators and search, same labelled lines, same legend, same volume
+ * colouring. Only the controls around it are laid out for a thumb.
+ */
+
+const TFS = INTERVALS.map((id) => ({ id, label: INTERVAL_LABEL[id] }));
+/** candles shown at once — fewer than on a wide screen so they stay readable */
+const BARS = 70;
+const LS_INDS = 'term.m.inds';
+const LS_IV = 'term.m.iv';
 
 const tm = (ms: number) => toChartTime(ms) as UTCTimestamp;
 
+function loadSpecs(): IndSpec[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LS_INDS) ?? 'null');
+    if (Array.isArray(raw)) return knownSpecs(raw);
+  } catch {
+    /* fall through to the defaults */
+  }
+  return DEFAULT_INDICATORS();
+}
+
+function loadInterval(): Interval {
+  const saved = localStorage.getItem(LS_IV) as Interval | null;
+  return saved && INTERVALS.includes(saved) ? saved : '15m';
+}
+
+function volColor(c: Candle, s?: VolStat) {
+  const base = c.close >= c.open ? UP : DOWN;
+  if (!s) return alpha(base, 0.45);
+  if (s.rvol >= 1.3) return alpha(base, 0.95); // good / heavy volume
+  if (s.rvol < 0.7) return alpha(base, 0.22); // thin volume
+  return alpha(base, 0.5);
+}
+
+interface Legend {
+  c: Candle;
+  stat?: VolStat;
+}
+
 export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void }) {
-  const [interval, setIv] = useState<Interval>(() => (localStorage.getItem('term.m.iv') as Interval) || '15m');
-  const [showEma, setShowEma] = useState(() => localStorage.getItem('term.m.ema') !== '0');
-  const [showRsi, setShowRsi] = useState(() => localStorage.getItem('term.m.rsi') === '1');
-  const [picked, setPicked] = useState<Candle | null>(null);
-  const [status, setStatus] = useState<'loading' | 'ok' | string>('loading');
+  const [interval, setIv] = useState<Interval>(loadInterval);
+  const [specs, setSpecs] = useState<IndSpec[]>(loadSpecs);
+  const [legend, setLegend] = useState<Legend | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [source, setSource] = useState('Binance Perp');
   const [searching, setSearching] = useState(false);
+  const [indOpen, setIndOpen] = useState(false);
 
   const t = useTicker(coin);
   const funding = useStore(market, (s) => s.funding[coin]);
@@ -41,16 +71,23 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
   const myCoins = useMyCoins();
   const pills = myCoins.includes(coin) ? myCoins : [coin, ...myCoins];
 
+  const specsKey = useMemo(() => specs.map((x) => `${x.id}:${x.type}:${x.period}:${x.color}`).join('|'), [specs]);
+  const addIndicator = (type: IndType, period: number) => {
+    setSpecs((cur) => (cur.some((x) => x.type === type && x.period === period) ? cur : [...cur, makeSpec(type, period, cur)]));
+  };
+  const removeIndicator = (id: string) => setSpecs((cur) => cur.filter((x) => x.id !== id));
+
   const el = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
-  const sRef = useRef<{ candles: ISeriesApi<'Candlestick'>; vol: ISeriesApi<'Histogram'>; fast: ISeriesApi<'Line'>; slow: ISeriesApi<'Line'> } | null>(null);
-  const rsiRef = useRef<ISeriesApi<'Line'> | null>(null);
-  const data = useRef<{ candles: Candle[]; byTime: Map<number, Candle> }>({ candles: [], byTime: new Map() });
-  const drawRsi = useRef<() => void>(() => {});
+  const seriesRef = useRef<{ candles: ISeriesApi<'Candlestick'>; vol: ISeriesApi<'Histogram'> } | null>(null);
+  const dataRef = useRef<{ candles: Candle[]; stats: Map<number, VolStat>; byTime: Map<number, Candle> }>({ candles: [], stats: new Map(), byTime: new Map() });
+  /** live indicator series + their latest computed output */
+  const indRef = useRef<{ spec: IndSpec; series: ISeriesApi<'Line' | 'Histogram'>[]; out: ReturnType<typeof computeIndicator> | null }[]>([]);
+  const applyIndRef = useRef<(full: boolean) => void>(() => {});
+  const lastLegend = useRef<Legend | null>(null);
 
-  useEffect(() => localStorage.setItem('term.m.iv', interval), [interval]);
-  useEffect(() => localStorage.setItem('term.m.ema', showEma ? '1' : '0'), [showEma]);
-  useEffect(() => localStorage.setItem('term.m.rsi', showRsi ? '1' : '0'), [showRsi]);
+  useEffect(() => localStorage.setItem(LS_IV, interval), [interval]);
+  useEffect(() => localStorage.setItem(LS_INDS, JSON.stringify(specs)), [specs]);
   // open interest is only polled for coins somebody is looking at
   useEffect(() => {
     setOiExtra([coin]);
@@ -63,8 +100,8 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
       autoSize: true,
       layout: { background: { type: ColorType.Solid, color: BG }, textColor: MUTED, fontFamily: MONO, fontSize: 10, attributionLogo: false },
       grid: { vertLines: { color: GRID }, horzLines: { color: GRID } },
-      crosshair: { mode: CrosshairMode.Magnet, vertLine: { color: '#4a5462', labelBackgroundColor: '#2a313b' }, horzLine: { color: '#4a5462', labelBackgroundColor: '#2a313b' } },
-      rightPriceScale: { borderColor: BORDER, scaleMargins: { top: 0.08, bottom: 0.24 } },
+      crosshair: { mode: CrosshairMode.Normal, vertLine: { color: '#3a4350', labelBackgroundColor: '#2a313b' }, horzLine: { color: '#3a4350', labelBackgroundColor: '#2a313b' } },
+      rightPriceScale: { borderColor: BORDER },
       timeScale: { borderColor: BORDER, timeVisible: true, secondsVisible: false, rightOffset: 4 },
       // a vertical drag scrolls the page; horizontal pans the chart; pinch zooms
       handleScroll: { vertTouchDrag: false, horzTouchDrag: true, pressedMouseMove: true, mouseWheel: true },
@@ -72,110 +109,262 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
       kineticScroll: { touch: true, mouse: false },
     });
     const candles = chart.addSeries(CandlestickSeries, { upColor: UP, downColor: DOWN, borderVisible: false, wickUpColor: UP, wickDownColor: DOWN });
+    candles.priceScale().applyOptions({ scaleMargins: { top: 0.06, bottom: 0.26 } });
     const vol = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
-    chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
-    const line = (color: string) => chart.addSeries(LineSeries, { color, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
-    sRef.current = { candles, vol, fast: line(EMA_FAST), slow: line(EMA_SLOW) };
+    chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
+    seriesRef.current = { candles, vol };
     chartRef.current = chart;
-    chart.subscribeCrosshairMove((p) => setPicked(p.time ? (data.current.byTime.get(p.time as number) ?? null) : null));
+
+    chart.subscribeCrosshairMove((param) => {
+      const d = dataRef.current;
+      if (!param.time) {
+        setLegend(lastLegend.current);
+        return;
+      }
+      const c = d.byTime.get(param.time as number);
+      if (c) setLegend({ c, stat: d.stats.get(c.time) });
+    });
+
+    // indicators: (re)compute and push to their series
+    applyIndRef.current = (full: boolean) => {
+      const cs = dataRef.current.candles;
+      if (!cs.length) return;
+      const times = cs.map((c) => tm(c.time));
+      const last = cs.length - 1;
+      for (const ind of indRef.current) {
+        const out = computeIndicator(ind.spec, cs);
+        ind.out = out;
+        const lines = out.hist ? [out.hist, ...out.lines] : out.lines;
+        lines.forEach((vals, li) => {
+          const ser = ind.series[li];
+          if (!ser) return;
+          const pt = (i: number) => {
+            const v = vals[i];
+            if (v == null) return { time: times[i] };
+            if (out.hist && li === 0) return { time: times[i], value: v, color: alpha(v >= 0 ? UP : DOWN, 0.6) };
+            return { time: times[i], value: v };
+          };
+          if (full) ser.setData(vals.map((_, i) => pt(i)));
+          else if (vals[last] != null) ser.update(pt(last));
+        });
+      }
+    };
+
     return () => {
       chart.remove();
       chartRef.current = null;
-      sRef.current = null;
-      rsiRef.current = null;
+      seriesRef.current = null;
+      indRef.current = [];
     };
   }, []);
 
-  /* ---- data: history + live candles ---- */
-  useEffect(() => {
-    const s = sRef.current!;
-    const chart = chartRef.current!;
-    let cancelled = false;
-    let stop: (() => void) | null = null;
-    setStatus('loading');
-    setPicked(null);
-
-    const drawLines = (full: boolean) => {
-      const cs = data.current.candles;
-      const closes = cs.map((c) => c.close);
-      const put = (ser: ISeriesApi<'Line'>, vals: (number | null)[]) => {
-        if (full) ser.setData(cs.map((c, i) => (vals[i] == null ? { time: tm(c.time) } : { time: tm(c.time), value: vals[i]! })));
-        else {
-          const v = vals[vals.length - 1];
-          if (v != null) ser.update({ time: tm(cs[cs.length - 1].time), value: v });
-        }
-      };
-      put(s.fast, ema(closes, 20));
-      put(s.slow, ema(closes, 50));
-      if (rsiRef.current) put(rsiRef.current, rsi(closes, 14));
-    };
-    drawRsi.current = () => drawLines(true);
-
-    fetchKlines(meta(coin).binance, interval, 600)
-      .then((cs) => {
-        if (cancelled) return;
-        data.current = { candles: cs, byTime: new Map(cs.map((c) => [tm(c.time), c])) };
-        const px = cs[cs.length - 1]?.close ?? 1;
-        const dp = meta(coin).priceDecimals ?? (px >= 1000 ? 1 : px >= 10 ? 3 : px >= 0.1 ? 4 : px >= 0.001 ? 6 : 9);
-        s.candles.applyOptions({ priceFormat: { type: 'price', precision: dp, minMove: 1 / 10 ** dp } });
-        s.candles.setData(cs.map((c) => ({ time: tm(c.time), open: c.open, high: c.high, low: c.low, close: c.close })));
-        s.vol.setData(cs.map((c) => ({ time: tm(c.time), value: c.quoteVolume, color: alpha(c.close >= c.open ? UP : DOWN, 0.45) })));
-        drawLines(true);
-        s.candles.priceScale().applyOptions({ autoScale: true });
-        chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, cs.length - 70), to: cs.length + 4 });
-        setStatus('ok');
-
-        stop = reconnectingWs({
-          url: `${BINANCE_WS}?streams=${meta(coin).binance.toLowerCase()}@kline_${interval}`,
-          onMessage: (m) => {
-            const k = m.data?.k;
-            if (!k || cancelled) return;
-            const c = wsKlineToCandle(k);
-            const arr = data.current.candles;
-            const last = arr[arr.length - 1];
-            if (last && c.time === last.time) arr[arr.length - 1] = c;
-            else if (!last || c.time > last.time) arr.push(c);
-            else return;
-            data.current.byTime.set(tm(c.time), c);
-            s.candles.update({ time: tm(c.time), open: c.open, high: c.high, low: c.low, close: c.close });
-            s.vol.update({ time: tm(c.time), value: c.quoteVolume, color: alpha(c.close >= c.open ? UP : DOWN, 0.45) });
-            drawLines(false);
-          },
-        });
-      })
-      .catch(() => !cancelled && setStatus(`Couldn't load ${coin} — check your connection`));
-
-    return () => {
-      cancelled = true;
-      stop?.();
-    };
-  }, [coin, interval]);
-
-  /* ---- toggles ---- */
-  useEffect(() => {
-    sRef.current?.fast.applyOptions({ visible: showEma });
-    sRef.current?.slow.applyOptions({ visible: showEma });
-  }, [showEma]);
-
+  /* ---- build indicator series when the list changes ---- */
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
-    if (showRsi && !rsiRef.current) {
-      const r = chart.addSeries(LineSeries, { color: RSI_COLOR, lineWidth: 1, priceLineVisible: false, lastValueVisible: true, title: 'RSI', crosshairMarkerVisible: false, autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }) }, 1);
-      [70, 30].forEach((lvl) => r.createPriceLine({ price: lvl, color: '#5b6472', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false, title: '' }));
-      rsiRef.current = r;
-      chart.panes().forEach((p, i) => p.setStretchFactor(i === 0 ? 3 : 1));
-      drawRsi.current();
-    } else if (!showRsi && rsiRef.current) {
-      chart.removeSeries(rsiRef.current);
-      rsiRef.current = null;
-      for (let i = chart.panes().length - 1; i >= 1; i--) chart.removePane(i);
-    }
-  }, [showRsi]);
+    for (const ind of indRef.current) ind.series.forEach((x) => chart.removeSeries(x));
+    for (let i = chart.panes().length - 1; i >= 1; i--) chart.removePane(i);
+    let pane = 0;
+    // every line carries its name on the price axis, e.g. "EMA 200  58,123.4"
+    const line = (color: string, paneIndex: number, title = '', width: 1 | 2 = 1, style: LineStyle = LineStyle.Solid) =>
+      chart.addSeries(LineSeries, { color, title, lineWidth: width, lineStyle: style, priceLineVisible: false, lastValueVisible: !!title, crosshairMarkerVisible: false }, paneIndex);
+    indRef.current = specs.map((spec) => {
+      const def = IND_DEFS[spec.type];
+      const p = def.pane ? ++pane : 0;
+      let series: ISeriesApi<'Line' | 'Histogram'>[] = [];
+      const name = indLabel(spec);
+      if (spec.type === 'bb') series = [line(spec.color, 0, name), line(alpha(spec.color, 0.6), 0, 'BB up', 1, LineStyle.Dashed), line(alpha(spec.color, 0.6), 0, 'BB low', 1, LineStyle.Dashed)];
+      else if (spec.type === 'macd') {
+        const hist = chart.addSeries(HistogramSeries, { priceLineVisible: false, lastValueVisible: false }, p);
+        series = [hist, line(spec.color, p, 'MACD'), line('#f97316', p, 'Signal')];
+      } else if (spec.type === 'rsi') {
+        const r = line(spec.color, p, name);
+        r.applyOptions({ autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }) });
+        [70, 30].forEach((lvl) => r.createPriceLine({ price: lvl, color: '#5b6472', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false, title: '' }));
+        r.createPriceLine({ price: 50, color: '#2a313b', lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, title: '' });
+        series = [r];
+      } else series = [line(spec.color, 0, name, spec.period >= 200 ? 2 : 1)];
+      return { spec, series, out: null };
+    });
+    chart.panes().forEach((pn, i) => pn.setStretchFactor(i === 0 ? 2.5 : 1));
+    applyIndRef.current(true);
+    setLegend((l) => (l ? { ...l } : l));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [specsKey]);
 
-  const last = data.current.candles[data.current.candles.length - 1];
-  const c = picked ?? last;
-  const cChg = c ? ((c.close - c.open) / c.open) * 100 : 0;
+  /* ---- load data + live stream on coin/interval change ---- */
+  useEffect(() => {
+    const s = seriesRef.current!;
+    const chart = chartRef.current!;
+    const m = meta(coin);
+    chart.applyOptions({ timeScale: { secondsVisible: interval === '1s' } });
+    let cancelled = false;
+    let stopWs: (() => void) | null = null;
+    let loadingOlder = false;
+    let exhausted = false;
+    setLoading(true);
+    setError(null);
+
+    const redrawAll = () => {
+      const data = dataRef.current;
+      const cs = data.candles;
+      const stats = volumeStats(cs, interval);
+      data.stats = new Map(stats.map((x) => [x.time, x]));
+      data.byTime = new Map(cs.map((c) => [tm(c.time), c]));
+      s.candles.setData(cs.map((c) => ({ time: tm(c.time), open: c.open, high: c.high, low: c.low, close: c.close })));
+      s.vol.setData(cs.map((c) => ({ time: tm(c.time), value: c.quoteVolume, color: volColor(c, data.stats.get(c.time)) })));
+      applyIndRef.current(true);
+      const last = cs[cs.length - 1];
+      if (last) {
+        lastLegend.current = { c: last, stat: data.stats.get(last.time) };
+        setLegend(lastLegend.current);
+      }
+    };
+
+    // a pair (ETH/BTC) is charted as the ratio of the two USDT perps
+    const pair = pairParts(coin);
+    const symA = meta(pair ? pair[0] : coin).binance;
+    const symB = pair ? meta(pair[1]).binance : '';
+    if (pair && interval === '1s') {
+      setLoading(false);
+      setError('1s charts aren’t available for pairs — pick 1m or higher');
+      return () => {
+        dataRef.current = { candles: [], stats: new Map(), byTime: new Map() };
+      };
+    }
+    const load = (n: number, endTime?: number) =>
+      pair ? fetchPairKlines(symA, symB, interval, n, endTime) : fetchKlines(symA, interval, n, endTime).then((candles) => ({ candles, lastA: undefined, lastB: undefined }));
+
+    const limit = Math.min(1500, LOOKBACK[interval] + 700);
+    load(limit)
+      .then(({ candles: cs, lastA, lastB }) => {
+        if (cancelled) return;
+        dataRef.current.candles = cs;
+        // precision from the coin, or from the value for pairs and coins without one (ETH/BTC ≈ 0.03, PEPE ≈ 0.00001)
+        const px = cs[cs.length - 1]?.close ?? 1;
+        const dp = (!pair && m.priceDecimals) || (px >= 1000 ? 1 : px >= 10 ? 3 : px >= 0.1 ? 4 : px >= 0.001 ? 6 : 9);
+        s.candles.applyOptions({ priceFormat: { type: 'price', precision: dp, minMove: 1 / 10 ** dp } });
+        redrawAll();
+        // dragging the price axis switches auto-scale off — without this, a new coin
+        // (say SOL at 70 after BTC at 58,000) would be drawn far off-screen
+        s.candles.priceScale().applyOptions({ autoScale: true });
+        const n = cs.length;
+        chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - BARS), to: n + 4 });
+        setLoading(false);
+
+        const applyCandle = (c: Candle) => {
+          const data = dataRef.current;
+          const arr = data.candles;
+          const last = arr[arr.length - 1];
+          if (last && c.time === last.time) arr[arr.length - 1] = c;
+          else if (!last || c.time > last.time) {
+            if (last) last.closed = true;
+            arr.push(c);
+          } else return;
+          const time = tm(c.time);
+          data.byTime.set(time, c);
+          // RVOL for the live bar
+          const lb = LOOKBACK[interval];
+          if (arr.length > lb) {
+            const st = volumeStats(arr.slice(-lb - 1), interval)[0];
+            if (st) data.stats.set(c.time, st);
+          }
+          s.candles.update({ time, open: c.open, high: c.high, low: c.low, close: c.close });
+          s.vol.update({ time, value: c.quoteVolume, color: volColor(c, data.stats.get(c.time)) });
+          applyIndRef.current(false);
+          lastLegend.current = { c, stat: data.stats.get(c.time) };
+          setLegend((cur) => (!cur || cur.c.time === c.time || cur.c.time === last?.time ? lastLegend.current : cur));
+        };
+
+        const sym = m.binance.toLowerCase();
+        if (pair) {
+          // two live candle streams → one ratio candle
+          setSource('ratio of Binance perps');
+          let a = lastA;
+          let b = lastB;
+          stopWs = reconnectingWs({
+            url: `${BINANCE_WS}?streams=${symA.toLowerCase()}@kline_${interval}/${symB.toLowerCase()}@kline_${interval}`,
+            onMessage: (msg) => {
+              const k = msg.data?.k;
+              if (!k || cancelled) return;
+              if (msg.data.s === symA) a = wsKlineToCandle(k);
+              else b = wsKlineToCandle(k);
+              if (a && b && a.time === b.time) applyCandle(ratioCandle(a, b));
+            },
+          });
+        } else if (interval === '1s' && uses1sTrades(m.binance)) {
+          // futures-only coin: build 1s candles from the perp trade stream
+          setSource('Binance Perp · from trades');
+          stopWs = reconnectingWs({
+            url: `${BINANCE_WS}?streams=${sym}@aggTrade`,
+            onMessage: (msg) => {
+              const d = msg.data;
+              if (!d || d.e !== 'aggTrade' || cancelled) return;
+              const arr = dataRef.current.candles;
+              applyCandle(tradeTo1s(arr[arr.length - 1], d));
+            },
+          });
+        } else {
+          setSource(isSpotInterval(interval) ? 'Binance Spot' : 'Binance Perp');
+          stopWs = reconnectingWs({
+            url: `${isSpotInterval(interval) ? BINANCE_SPOT_WS : BINANCE_WS}?streams=${sym}@kline_${interval}`,
+            onMessage: (msg) => {
+              const k = msg.data?.k;
+              if (!k || cancelled) return;
+              applyCandle(wsKlineToCandle(k));
+            },
+          });
+        }
+      })
+      .catch(() => !cancelled && setError(`Couldn't load ${coin} — check your connection`));
+
+    // scroll-back: load older candles when the user reaches the left edge
+    const onRange = (r: { from: number; to: number } | null) => {
+      if (!r || r.from > 30 || loadingOlder || exhausted || cancelled) return;
+      const data = dataRef.current;
+      if (!data.candles.length) return;
+      loadingOlder = true;
+      load(1000, data.candles[0].time - 1)
+        .then(({ candles: older }) => {
+          if (cancelled) return;
+          if (!older.length) {
+            exhausted = true;
+            return;
+          }
+          const range = chart.timeScale().getVisibleLogicalRange();
+          data.candles = [...older, ...data.candles];
+          redrawAll();
+          if (range) chart.timeScale().setVisibleLogicalRange({ from: range.from + older.length, to: range.to + older.length });
+        })
+        .catch(() => {
+          /* try again on the next scroll */
+        })
+        .finally(() => {
+          loadingOlder = false;
+        });
+    };
+    chart.timeScale().subscribeVisibleLogicalRangeChange(onRange);
+
+    return () => {
+      cancelled = true;
+      stopWs?.();
+      chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
+      dataRef.current = { candles: [], stats: new Map(), byTime: new Map() };
+      lastLegend.current = null;
+      setLegend(null);
+    };
+  }, [coin, interval]);
+
+  const fit = () => {
+    seriesRef.current?.candles.priceScale().applyOptions({ autoScale: true });
+    const n = dataRef.current.candles.length;
+    chartRef.current?.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - BARS), to: n + 4 });
+  };
+
+  const lg = legend;
+  const chg = lg ? ((lg.c.close - lg.c.open) / lg.c.open) * 100 : 0;
+  const dir = chg >= 0 ? 'up' : 'down';
+  const vi = lg?.stat ? VERDICT_INFO[lg.stat.verdict] : null;
   const up = (t?.chgPct ?? 0) >= 0;
   const rangePos = t ? ((t.last - t.low24) / Math.max(1e-12, t.high24 - t.low24)) * 100 : 50;
 
@@ -224,56 +413,106 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
         </div>
       </header>
 
-      <div className="m-ohlc">
-        {c ? (
-          <>
-            <span>
-              O <b>{fmtPrice(coin, c.open)}</b>
-            </span>
-            <span>
-              H <b>{fmtPrice(coin, c.high)}</b>
-            </span>
-            <span>
-              L <b>{fmtPrice(coin, c.low)}</b>
-            </span>
-            <span>
-              C <b className={cChg >= 0 ? 'up' : 'down'}>{fmtPrice(coin, c.close)}</b>
-            </span>
-            <b className={cChg >= 0 ? 'up' : 'down'}>{fmtPct(cChg)}</b>
-          </>
-        ) : (
-          <span className="muted">Drag across the chart to read a candle</span>
-        )}
-      </div>
-
-      <div className="m-chart">
-        <div ref={el} className="m-chart-el" />
-        {status !== 'ok' && <div className={`m-chart-cover ${status !== 'loading' ? 'err' : ''}`}>{status === 'loading' ? `Loading ${coin}…` : status}</div>}
-      </div>
-
       <div className="m-chart-controls">
         <Chips options={TFS} value={interval} onChange={setIv} className="m-chips-tf" />
-        <div className="m-toggles">
-          <button
-            className={`m-chip ${showEma ? 'on' : ''}`}
-            onClick={() => {
-              tap();
-              setShowEma((v) => !v);
-            }}
-          >
-            <i style={{ background: EMA_FAST }} />
-            <i style={{ background: EMA_SLOW }} /> EMA 20/50
-          </button>
-          <button
-            className={`m-chip ${showRsi ? 'on' : ''}`}
-            onClick={() => {
-              tap();
-              setShowRsi((v) => !v);
-            }}
-          >
-            <i style={{ background: RSI_COLOR }} /> RSI
-          </button>
-        </div>
+      </div>
+
+      {/* RSI / MACD get their own pane under the price — make the chart taller so the candles keep their room */}
+      <div className="m-chart" style={{ '--panes': specs.filter((x) => IND_DEFS[x.type].pane).length } as CSSProperties}>
+        <div ref={el} className="m-chart-el" />
+        {lg && (
+          <div className="chart-legend">
+            <div className="lg-row">
+              <span className="lg-sym">
+                {pairParts(coin) ? coin : meta(coin).binance} · {INTERVAL_LABEL[interval]} · {source}
+              </span>
+              <span className="lg-time">{fmtTime(lg.c.time, interval === '1s')}</span>
+            </div>
+            <div className="lg-row">
+              <span>
+                O <b className={dir}>{fmtPrice(coin, lg.c.open)}</b>
+              </span>
+              <span>
+                H <b className={dir}>{fmtPrice(coin, lg.c.high)}</b>
+              </span>
+              <span>
+                L <b className={dir}>{fmtPrice(coin, lg.c.low)}</b>
+              </span>
+              <span>
+                C <b className={dir}>{fmtPrice(coin, lg.c.close)}</b>
+              </span>
+              <b className={dir}>
+                {chg >= 0 ? '▲' : '▼'} {fmtPct(chg)}
+              </b>
+            </div>
+            <div className="lg-row">
+              <span>
+                Vol <b>{fmtUsd(lg.c.quoteVolume)}</b>
+              </span>
+              {lg.stat && (
+                <>
+                  <span>
+                    RVOL <b>{lg.stat.rvol.toFixed(2)}×</b>
+                    {lg.stat.partial ? <i className="muted"> proj.</i> : null}
+                  </span>
+                  <span>
+                    Buy <b className={lg.stat.takerBuyPct >= 50 ? 'up' : 'down'}>{lg.stat.takerBuyPct.toFixed(0)}%</b>
+                  </span>
+                  {vi && <span className={`badge tone-${verdictTone(lg.stat)}`}>{verdictText(lg.stat)}</span>}
+                </>
+              )}
+            </div>
+            {specs.length > 0 && (
+              <div className="lg-row lg-inds">
+                {indRef.current.map(({ spec, out }) => {
+                  const i = dataRef.current.candles.findIndex((c) => c.time === lg.c.time);
+                  const v = out && i >= 0 ? (out.lines[0]?.[i] ?? null) : null;
+                  const isPrice = !IND_DEFS[spec.type].pane;
+                  return (
+                    <span key={spec.id} className="ind-chip" style={{ color: spec.color }}>
+                      ━ {indLabel(spec)}
+                      <b>{v == null ? '' : isPrice ? fmtPrice(coin, v) : v.toFixed(spec.type === 'rsi' ? 1 : 2)}</b>
+                      <button
+                        className="ind-x"
+                        aria-label={`Remove ${indLabel(spec)}`}
+                        onClick={() => {
+                          tap();
+                          removeIndicator(spec.id);
+                        }}
+                      >
+                        ✕
+                      </button>
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+        {loading && !error && <div className="m-chart-cover">Loading {coin}…</div>}
+        {error && <div className="m-chart-cover err">{error}</div>}
+      </div>
+
+      <div className="m-toggles">
+        <button
+          className={`m-chip m-ind-btn ${indOpen ? 'on' : ''}`}
+          onClick={() => {
+            tap();
+            setIndOpen(true);
+          }}
+        >
+          ƒx Indicators{specs.length > 0 && <em>{specs.length}</em>}
+        </button>
+        <button
+          className="m-chip m-fit-btn"
+          aria-label="Re-centre the chart on the latest price"
+          onClick={() => {
+            tap();
+            fit();
+          }}
+        >
+          ⤢
+        </button>
       </div>
 
       <div className="m-stats">
@@ -317,6 +556,77 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
           onClose={() => setSearching(false)}
         />
       )}
+      {indOpen && <IndicatorSheet active={specs} onAdd={addIndicator} onRemove={removeIndicator} onClose={() => setIndOpen(false)} />}
+    </div>
+  );
+}
+
+/** The desktop "ƒx Indicators" search, as a full-screen sheet: same search, same results, same list of what's on the chart. */
+function IndicatorSheet({ active, onAdd, onRemove, onClose }: { active: IndSpec[]; onAdd: (t: IndType, p: number) => void; onRemove: (id: string) => void; onClose: () => void }) {
+  const [q, setQ] = useState('');
+  const results = searchIndicators(q);
+  return (
+    <div className="m-sheet">
+      <div className="m-sheet-head">
+        <input
+          className="m-search"
+          placeholder="Search — 200 ema, rsi, sma 50, bollinger, vwap, macd"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter' || !results[0]) return;
+            onAdd(results[0].type, results[0].period);
+            setQ('');
+          }}
+          enterKeyHint="done"
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+        />
+        <button className="m-sheet-close" onClick={onClose}>
+          Done
+        </button>
+      </div>
+      {active.length > 0 && (
+        <div className="m-ind-active">
+          <span className="muted">On chart:</span>
+          {active.map((a) => (
+            <button
+              key={a.id}
+              className="m-ind-tag"
+              style={{ borderColor: a.color, color: a.color }}
+              aria-label={`Remove ${indLabel(a)}`}
+              onClick={() => {
+                tap();
+                onRemove(a.id);
+              }}
+            >
+              {indLabel(a)} <i>✕</i>
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="m-list">
+        {results.length === 0 && <div className="m-empty">No match — try "ema 100", "rsi", "sma"</div>}
+        {results.map((r) => {
+          const on = active.some((a) => a.type === r.type && a.period === r.period);
+          return (
+            <button
+              key={r.label}
+              className="m-ind-row"
+              onClick={() => {
+                tap();
+                onAdd(r.type, r.period);
+                setQ('');
+              }}
+            >
+              <b>{r.label}</b>
+              <span>{r.desc}</span>
+              <em className={on ? 'on' : ''}>{on ? '✓ on chart' : '+ add'}</em>
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }

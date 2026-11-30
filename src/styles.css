@@ -1629,3 +1629,19 @@ body.dragging * {
     padding: 4px 5px;
   }
 }
+
+/* ---------- heatmap view buttons: drag to reorder ---------- */
+.seg.map-views button {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.seg.map-views.reordering,
+.seg.map-views.reordering button {
+  cursor: grabbing;
+}
+.seg.map-views button.dragging {
+  background: #2a1d08;
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}

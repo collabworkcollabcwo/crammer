@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { CHANGE_CAP, CHANGE_TF_LABEL, CHANGE_TFS, changePct, ensureChanges, keepVolumesFresh, useChangesProgress, volumeOver, type ChangeTf } from '../lib/changes';
 import { fmtPct, fmtPrice, fmtUsd } from '../lib/format';
 import { mix, useSize } from '../lib/hooks';
 import { liqTotals, market } from '../lib/market';
 import { marketCap, useSupply } from '../lib/mcap';
 import { NOT_MOVERS, topMovers } from '../lib/movers';
-import { useStore } from '../lib/store';
+import { createStore, useStore } from '../lib/store';
 import { meta, useAllCoins, useMyCoins, type Coin } from '../lib/symbols';
 import { DOWN, UP } from '../lib/theme';
 import { WindowFrame } from './WindowFrame';
@@ -24,6 +24,22 @@ const VIEWS: { id: View; label: string; title: string; name: string }[] = [
   { id: 'liqs', label: 'LIQUIDATIONS', title: 'Liquidations on your coins over the timeframe — bigger square = more liquidated', name: 'Liquidations' },
 ];
 const TF_KEY = 'term.maptf.v1';
+
+/* The order of the view buttons is the user's: they drag a button to where they want it. */
+const ORDER_KEY = 'term.mapviews.v1';
+function loadOrder(): View[] {
+  const all = VIEWS.map((v) => v.id);
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(ORDER_KEY) ?? '[]');
+    const saved = Array.isArray(raw) ? [...new Set(raw)].filter((v): v is View => all.includes(v as View)) : [];
+    // views added in a later version go to the end
+    return [...saved, ...all.filter((v) => !saved.includes(v))];
+  } catch {
+    return all;
+  }
+}
+const viewOrder = createStore({ order: loadOrder() });
+viewOrder.subscribe(() => localStorage.setItem(ORDER_KEY, JSON.stringify(viewOrder.get().order)));
 const TF_MS: Record<ChangeTf, number> = { '5m': 300_000, '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000, '24h': 86_400_000 };
 const TILES = 40;
 const TOP_COINS = 50;
@@ -59,13 +75,7 @@ export function HeatmapWindow({ win, focused }: { win: Win; focused: boolean }) 
 
   const toolbar = (
     <>
-      <div className="seg">
-        {VIEWS.map((v) => (
-          <button key={v.id} className={view === v.id ? 'on' : ''} title={v.title} onClick={() => setWinProps(win.id, { tab: v.id })}>
-            {v.label}
-          </button>
-        ))}
-      </div>
+      <ViewTabs view={view} onPick={(v) => setWinProps(win.id, { tab: v })} />
       <div className="seg map-tf" title="Timeframe: everything on the map is measured over this window">
         {CHANGE_TFS.map((t) => (
           <button key={t} className={tf === t ? 'on' : ''} onClick={() => setTf(t)}>
@@ -93,6 +103,76 @@ export function HeatmapWindow({ win, focused }: { win: Win; focused: boolean }) 
         )}
       </div>
     </WindowFrame>
+  );
+}
+
+/* ---------------- view buttons: click to switch, drag to reorder ---------------- */
+
+function ViewTabs({ view, onPick }: { view: View; onPick: (v: View) => void }) {
+  const order = useStore(viewOrder, (s) => s.order);
+  const [dragging, setDragging] = useState<View | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  /** a drag that just ended must not also count as a click on the button */
+  const justDragged = useRef(false);
+
+  const onDown = (id: View) => (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    const startX = e.clientX;
+    let moved = false;
+    const onMove = (ev: PointerEvent) => {
+      if (!moved) {
+        if (Math.abs(ev.clientX - startX) < 5) return;
+        moved = true;
+        setDragging(id);
+      }
+      const cur = viewOrder.get().order;
+      const from = cur.indexOf(id);
+      const btns = [...(box.current?.querySelectorAll<HTMLElement>('button[data-view]') ?? [])];
+      // step past a neighbour once the pointer crosses its middle
+      let to = from;
+      btns.forEach((b, i) => {
+        const r = b.getBoundingClientRect();
+        const mid = r.left + r.width / 2;
+        if (i > from && ev.clientX > mid) to = Math.max(to, i);
+        if (i < from && ev.clientX < mid) to = Math.min(to, i);
+      });
+      if (to === from) return;
+      const next = cur.filter((v) => v !== id);
+      next.splice(to, 0, id);
+      viewOrder.set({ order: next });
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      if (!moved) return;
+      setDragging(null);
+      justDragged.current = true;
+      setTimeout(() => (justDragged.current = false), 0);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  return (
+    <div className={`seg map-views ${dragging ? 'reordering' : ''}`} ref={box}>
+      {order.map((id) => {
+        const v = VIEWS.find((x) => x.id === id)!;
+        return (
+          <button
+            key={id}
+            data-view={id}
+            className={`${view === id ? 'on' : ''} ${dragging === id ? 'dragging' : ''}`}
+            title={`${v.title}\nDrag to reorder`}
+            onPointerDown={onDown(id)}
+            onClick={() => !justDragged.current && onPick(id)}
+          >
+            {v.label}
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
@@ -193,8 +273,8 @@ function MarketMap({ w, h, view, tf, setHover }: { w: number; h: number; view: V
   useEffect(() => {
     if (tf !== '24h' && view !== 'liqs') ensureChanges();
   }, [tf, view]);
-  // volumes are refreshed once a minute while the volume view is open
-  useEffect(() => (view === 'volume' ? keepVolumesFresh(tf) : undefined), [view, tf]);
+  // volumes are refreshed once a minute while a view that shows them is open
+  useEffect(() => (view === 'volume' || view === 'mcap' ? keepVolumesFresh(tf) : undefined), [view, tf]);
 
   const rects = useMemo(() => {
     let coins: Coin[];
@@ -261,6 +341,14 @@ function MarketMap({ w, h, view, tf, setHover }: { w: number; h: number; view: V
           // the headline number under the coin name: what this view is about
           const headline = view === 'volume' ? fmtUsd(vol?.usd) : view === 'mcap' ? fmtUsd(mc) : liq ? fmtUsd(liq.total) : pctText;
           const second = view === 'volume' || view === 'mcap' ? pctText : liq ? `L ${fmtUsd(liq.long, 0)} · S ${fmtUsd(liq.short, 0)}` : fmtPrice(r.coin, t?.last);
+          // top coins also say how much money was traded, wherever the square has room for one more line
+          const headFs = Math.max(9, fs * 0.6);
+          const volFs = Math.max(9, fs * 0.5);
+          const volText =
+            view === 'mcap' && r.h >= (fs + headFs + volFs) * 1.15 + 2
+              ? [`Vol ${vol ? fmtUsd(vol.usd) : '…'}`, `V ${vol ? fmtUsd(vol.usd) : '…'}`].find((s) => s.length * volFs * 0.62 <= r.w - 4)
+              : undefined;
+          const roomForSecond = !volText || r.h >= (fs + headFs + volFs + Math.max(9, fs * 0.45)) * 1.15 + 2;
           return (
             <div
               key={r.coin}
@@ -289,8 +377,9 @@ function MarketMap({ w, h, view, tf, setHover }: { w: number; h: number; view: V
               {r.w > 26 && r.h > 16 && (
                 <div className="map-label" style={{ fontSize: fs }}>
                   <b>{r.coin.replace(/^1000/, '')}</b>
-                  {r.h > 30 && r.w > 40 && <span style={{ fontSize: Math.max(9, fs * 0.6) }}>{headline}</span>}
-                  {big && <i style={{ fontSize: Math.max(9, fs * 0.45) }}>{second}</i>}
+                  {r.h > 30 && r.w > 40 && <span style={{ fontSize: headFs }}>{headline}</span>}
+                  {volText && <i style={{ fontSize: volFs }}>{volText}</i>}
+                  {big && roomForSecond && <i style={{ fontSize: Math.max(9, fs * 0.45) }}>{second}</i>}
                   {big && r.h > 64 && movers && mc != null && <i style={{ fontSize: Math.max(9, fs * 0.42) }}>MC {fmtUsd(mc)}</i>}
                 </div>
               )}
@@ -320,7 +409,7 @@ function MarketMap({ w, h, view, tf, setHover }: { w: number; h: number; view: V
         )}
         <span className="muted map-note">
           {loadingTf && rects.length > 0 ? `loading ${tfName} data ${progress.loaded}/${progress.total} · ` : ''}
-          square size = {movers ? 'size of the move' : view === 'volume' ? `money traded in ${tfName}` : view === 'mcap' ? 'market cap' : `liquidated in ${tfName}`} · click a square to chart it
+          square size = {movers ? 'size of the move' : view === 'volume' ? `money traded in ${tfName}` : view === 'mcap' ? `market cap · Vol = money traded in ${tfName}` : `liquidated in ${tfName}`} · click a square to chart it
         </span>
       </div>
     </>

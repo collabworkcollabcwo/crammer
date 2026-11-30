@@ -39,7 +39,7 @@ export function MMap({ onOpen }: { onOpen: (c: Coin) => void }) {
   useEffect(() => {
     if (tf !== '24h') ensureChanges();
   }, [tf]);
-  useEffect(() => (view === 'volume' ? keepVolumesFresh(tf) : undefined), [view, tf]);
+  useEffect(() => (view === 'volume' || view === 'top' ? keepVolumesFresh(tf) : undefined), [view, tf]);
 
   const pctOf = (c: Coin) => changePct(c, tf, tickers[c]);
   const volOf = (c: Coin) => volumeOver(c, tf, tickers[c]);
@@ -92,6 +92,8 @@ export function MMap({ onOpen }: { onOpen: (c: Coin) => void }) {
           const fs = Math.max(10, Math.min(24, side / 3.6));
           const line2 = view === 'volume' ? fmtUsd(vol?.usd) : view === 'top' ? fmtUsd(capOf(r.coin)) : pct == null ? '…' : fmtPct(pct, Math.abs(pct) >= 100 ? 0 : 1);
           const line3 = view === 'volume' || view === 'top' ? (pct == null ? '' : fmtPct(pct, 1)) : '';
+          // top coins also say how much money was traded over the timeframe
+          const volLine = view === 'top' && r.h > 58 && r.w > 58 ? `Vol ${vol ? fmtUsd(vol.usd) : '…'}` : '';
           return (
             <button
               key={r.coin}
@@ -106,7 +108,8 @@ export function MMap({ onOpen }: { onOpen: (c: Coin) => void }) {
                 <span className="m-tile-label" style={{ fontSize: fs }}>
                   <b>{r.coin.replace(/^1000/, '')}</b>
                   {r.h > 40 && <span style={{ fontSize: Math.max(10, fs * 0.62) }}>{line2}</span>}
-                  {r.h > 62 && r.w > 60 && line3 && <i style={{ fontSize: Math.max(9, fs * 0.5) }}>{line3}</i>}
+                  {volLine && <i style={{ fontSize: Math.max(9, fs * 0.5) }}>{volLine}</i>}
+                  {r.h > (volLine ? 78 : 62) && r.w > 60 && line3 && <i style={{ fontSize: Math.max(9, fs * 0.5) }}>{line3}</i>}
                 </span>
               )}
             </button>

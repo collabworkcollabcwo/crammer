@@ -438,35 +438,11 @@
   gap: 2px;
   padding-bottom: 4px;
 }
-.m-ohlc {
-  display: flex;
-  gap: 12px;
-  padding: 2px 14px 6px;
-  font: 11px var(--mono);
-  color: var(--muted);
-  white-space: nowrap;
-  overflow-x: auto;
-  scrollbar-width: none;
-  flex-shrink: 0;
-}
-.m-ohlc::-webkit-scrollbar {
-  display: none;
-}
-.m-ohlc b {
-  color: var(--text);
-  font-weight: 600;
-}
-.m-ohlc b.up {
-  color: var(--up);
-}
-.m-ohlc b.down {
-  color: var(--down);
-}
 .m-chart {
   position: relative;
   height: 46vh;
-  height: 46dvh;
-  min-height: 270px;
+  height: calc(46dvh + var(--panes, 0) * 12dvh);
+  min-height: calc(270px + var(--panes, 0) * 70px);
   flex-shrink: 0;
   background: #07090c;
   border-top: 1px solid var(--line);
@@ -492,22 +468,145 @@
 }
 .m-chart-controls {
   flex-shrink: 0;
-  padding-top: 8px;
+  padding-top: 2px;
+}
+.m-chart-controls .m-chips-tf {
+  padding-bottom: 8px;
 }
 .m-toggles {
   display: flex;
   gap: 8px;
-  padding: 0 14px 8px;
+  padding: 10px 14px 8px;
+  flex-shrink: 0;
 }
 .m-toggles .m-chip {
-  min-height: 32px;
-  font-size: 12.5px;
-  padding: 0 12px;
+  min-height: 36px;
+  font-size: 13px;
 }
-.m-toggles .m-chip.on {
-  background: #1c222b;
-  border-color: #4a5462;
+/* same amber "ƒx Indicators" button as the desktop chart */
+.m-toggles .m-ind-btn {
+  flex: 1;
+  justify-content: center;
+  gap: 8px;
+  background: #1d1608;
+  border-color: #5a3c0c;
+  color: var(--accent);
+  font-weight: 700;
+}
+.m-toggles .m-ind-btn.on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #000;
+}
+.m-ind-btn em {
+  font: 700 11px var(--mono);
+  font-style: normal;
+  min-width: 18px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(255, 160, 40, 0.18);
+}
+.m-toggles .m-fit-btn {
+  width: 48px;
+  padding: 0;
+  justify-content: center;
+  font-size: 17px;
+  color: var(--text);
+}
+
+/* the desktop chart legend, allowed to wrap on a narrow screen */
+.m-app .chart-legend {
+  top: 4px;
+  left: 6px;
+  max-width: calc(100% - 78px);
+  font: 10px/1.45 var(--mono);
+  gap: 1px;
+  background: rgba(11, 13, 16, 0.6);
+}
+.m-app .lg-row {
+  flex-wrap: wrap;
+  column-gap: 6px;
+  row-gap: 0;
+}
+.m-app .lg-row .badge {
+  font-size: 9.5px;
+  padding: 0 4px;
+}
+.m-app .ind-chip {
+  gap: 4px;
+  font-size: 10px;
+}
+.m-app .ind-x {
+  /* a thumb-sized target around a small ✕ */
+  padding: 7px 8px;
+  margin: -7px -5px -7px -3px;
+  font-size: 10.5px;
+  border-radius: 6px;
+}
+.m-app .ind-x:active {
+  color: var(--down);
+}
+
+/* indicator search sheet */
+.m-ind-active {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.m-ind-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 10px 0 12px;
+  border: 1px solid;
+  border-radius: 999px;
+  background: transparent;
+  font: 700 12px var(--mono);
+}
+.m-ind-tag i {
+  font-style: normal;
+  color: var(--muted);
+}
+.m-ind-row {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 54px;
+  padding: 8px 14px;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid #0f1318;
+  color: inherit;
+  text-align: left;
+}
+.m-ind-row:active {
+  background: #1d1608;
+}
+.m-ind-row b {
+  font: 700 14px var(--mono);
   color: var(--bright);
+}
+.m-ind-row span {
+  color: var(--muted);
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.m-ind-row em {
+  font: 700 12px var(--mono);
+  font-style: normal;
+  color: var(--accent);
+}
+.m-ind-row em.on {
+  color: var(--up);
 }
 .m-stats {
   padding: 4px 14px 22px;
@@ -880,7 +979,7 @@
     padding: 7px 0 6px;
   }
   .m-chart {
-    height: 62dvh;
+    height: calc(62dvh + var(--panes, 0) * 22dvh);
     min-height: 200px;
   }
   .m-quote-px {
