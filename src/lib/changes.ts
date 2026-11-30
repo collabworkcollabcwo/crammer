@@ -112,7 +112,7 @@ function wanted(): Coin[] {
   const tickers = market.get().tickers;
   return coinsStore
     .get()
-    .all.filter((c) => !NOT_MOVERS.has(c) && meta(c).src === 'binance' && (tickers[c]?.quoteVol24 ?? 0) >= MOVER_MIN_VOL && !series.has(c))
+    .searchable.filter((c) => !NOT_MOVERS.has(c) && meta(c).src === 'binance' && (tickers[c]?.quoteVol24 ?? 0) >= MOVER_MIN_VOL && !series.has(c))
     .sort((a, b) => tickers[b]!.quoteVol24 - tickers[a]!.quoteVol24);
 }
 

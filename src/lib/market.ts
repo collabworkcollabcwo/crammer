@@ -6,7 +6,7 @@ import { BINANCE_WS, fetchOpenInterest } from './binance';
 import { startMcap } from './mcap';
 import { useMemo } from 'react';
 import { createStore, useStore } from './store';
-import { coinsStore, getMyCoins, loadUniverse, meta, pairParts, type Coin, pairScale } from './symbols';
+import { coinsStore, getMyCoins, loadUniverse, meta, pairParts, type Coin, pairScale, coinOfBybitSymbol } from './symbols';
 import { reconnectingWs } from './ws';
 
 export interface Ticker {
@@ -210,7 +210,7 @@ function startBybit() {
 function startBybitTickers() {
   const syms = coinsStore
     .get()
-    .all.filter((c) => meta(c).src === 'bybit')
+    .searchable.filter((c) => meta(c).src === 'bybit')
     .map((c) => meta(c).bybit);
   if (!syms.length) return;
   const want = new Set(syms);
@@ -226,7 +226,7 @@ function startBybitTickers() {
       const funding = { ...s.funding };
       for (const sym of done) {
         const r = raw[sym];
-        const coin = sym.slice(0, -4);
+        const coin = coinOfBybitSymbol(sym) ?? sym.slice(0, -4);
         const last = +r.lastPrice;
         const open = +r.prevPrice24h || last;
         if (!last) continue;

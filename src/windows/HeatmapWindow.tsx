@@ -7,7 +7,7 @@ import { liqTotals, market } from '../lib/market';
 import { marketCap, useSupply } from '../lib/mcap';
 import { NOT_MOVERS, topMovers } from '../lib/movers';
 import { createStore, useStore } from '../lib/store';
-import { meta, useAllCoins, useMyCoins, type Coin } from '../lib/symbols';
+import { meta, useAllCoins, useMyCoins, type Coin, useStocks } from '../lib/symbols';
 import { DOWN, UP } from '../lib/theme';
 import { WindowFrame } from './WindowFrame';
 import { setWinProps, showChart, type Win } from './workspace';
@@ -16,13 +16,14 @@ import { setWinProps, showChart, type Win } from './workspace';
  * One heatmap, always squares. The view decides which coins and what a square's size means;
  * the timeframe (bottom bar) decides the window everything is measured over.
  */
-type View = 'gainers' | 'losers' | 'volume' | 'mcap' | 'liqs' | 'ema';
+type View = 'gainers' | 'losers' | 'volume' | 'mcap' | 'liqs' | 'ema' | 'stocks';
 const VIEWS: { id: View; label: string; title: string; name: string }[] = [
   { id: 'gainers', label: 'GAINERS', title: 'Top gainers over the timeframe — bigger square = bigger move', name: 'Top gainers' },
   { id: 'losers', label: 'LOSERS', title: 'Top losers over the timeframe — bigger square = bigger drop', name: 'Top losers' },
   { id: 'volume', label: 'VOLUME', title: 'Most traded coins over the timeframe — bigger square = more money traded', name: 'Volume · money traded' },
   { id: 'mcap', label: 'TOP COINS', title: 'The 50 biggest coins by market cap — bigger square = bigger market cap', name: 'Top coins · by market cap' },
   { id: 'liqs', label: 'LIQUIDATIONS', title: 'Liquidations on your coins over the timeframe — bigger square = more liquidated', name: 'Liquidations' },
+  { id: 'stocks', label: 'STOCKS', title: 'Tokenized stocks, ETFs and commodities (perpetuals on Binance / Bybit) — bigger square = more money traded', name: 'Stocks & commodities' },
   { id: 'ema', label: '200 EMA', title: 'Top coins whose price is closest to their 200 EMA on the chosen chart timeframe — bigger square = closer', name: 'Near 200 EMA' },
 ];
 const TF_KEY = 'term.maptf.v1';
@@ -313,6 +314,7 @@ function MarketMap({ w, h, view, tf, emaTf, emaMode, setHover }: { w: number; h:
   const liqs = useStore(market, (s) => s.liqs);
   const myCoins = useMyCoins();
   const crypto = useAllCoins();
+  const stocks = useStocks();
   const progress = useChangesProgress();
   const emaProgress = useEmaProgress();
   const isEma = view === 'ema';
@@ -355,6 +357,13 @@ function MarketMap({ w, h, view, tf, emaTf, emaMode, setHover }: { w: number; h:
     } else if (view === 'mcap') {
       coins = topMovers('mcap', tickers, crypto, supply, TOP_COINS);
       sizeOf = (c) => Math.pow(capOf(c), 0.5);
+    } else if (view === 'stocks') {
+      // the most traded tokenized stocks / ETFs / commodities; colour = move over the timeframe
+      coins = stocks
+        .filter((c) => (tickers[c]?.quoteVol24 ?? 0) > 0 && pctOf(c) != null)
+        .sort((a, b) => tickers[b]!.quoteVol24 - tickers[a]!.quoteVol24)
+        .slice(0, TOP_COINS);
+      sizeOf = (c) => Math.pow(tickers[c]!.quoteVol24, 0.45);
     } else if (view === 'ema') {
       // the coins trading closest to their 200 EMA; the closer, the bigger
       const dist = (c: Coin) => Math.abs(gapOf(c)?.pct ?? Infinity);
@@ -382,7 +391,7 @@ function MarketMap({ w, h, view, tf, emaTf, emaMode, setHover }: { w: number; h:
     const items = coins.map((c) => ({ coin: c, value: Math.max(sizeOf(c), top * floor) })).sort((a, b) => b.value - a.value);
     return squarify(items, w, h - MAP_BAR);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [w, h, view, tf, emaTf, emaMode, slot, haveData, myCoins.join(','), crypto.length, Object.keys(supply).length > 0, progress.version, emaProgress.version, view === 'liqs' ? liqs.length : 0]);
+  }, [w, h, view, tf, emaTf, emaMode, slot, haveData, stocks.length, myCoins.join(','), crypto.length, Object.keys(supply).length > 0, progress.version, emaProgress.version, view === 'liqs' ? liqs.length : 0]);
 
   if (!haveData) return <div className="empty">Loading market…</div>;
 

@@ -1,6 +1,6 @@
 import { fmtPct, fmtPrice } from '../lib/format';
 import { market } from '../lib/market';
-import { coinsStore, getMyCoins, INTERVAL_LABEL, isCoin, isPair, meta, pairParts, parseInterval, type Coin, type Interval, resolveCoin, plainName, pairScale } from '../lib/symbols';
+import { coinsStore, getMyCoins, INTERVAL_LABEL, isCoin, isPair, meta, pairParts, parseInterval, type Coin, type Interval, resolveCoin, plainName, pairScale, ASSET_LABEL } from '../lib/symbols';
 import { DEFAULT_INDICATORS, indLabel, knownSpecs, looksLikeIndicator, makeSpec, searchIndicators } from '../lib/indicators';
 import { activeChart, closeAll, closeWindow, focusedWindow, openWindow, resetLayout, setWinProps, showChart, tileWindows, workspace, type WinKind } from './workspace';
 
@@ -188,7 +188,7 @@ export function suggest(input: string): Suggestion[] {
     return t ? ` · ${fmtPrice(c, t.last)} · ${fmtPct(t.chgPct)}` : '';
   };
   const vol = (c: Coin) => tickers[c]?.quoteVol24 ?? 0;
-  const all = coinsStore.get().all;
+  const all = coinsStore.get().searchable;
 
   // a pair, however it was typed: "ETH BTC", "ETHBTC", "ETH/BTC"
   const parsed = parse(q);
@@ -209,7 +209,8 @@ export function suggest(input: string): Suggestion[] {
     const prefix = all.filter((c) => c !== exactCoin && (c.startsWith(first) || plainName(c).startsWith(first))).sort((x, y) => vol(y) - vol(x));
     const byName = first.length >= 3 ? all.filter((c) => !c.startsWith(first) && meta(c).name.toUpperCase().includes(first)).sort((x, y) => vol(y) - vol(x)) : [];
     [...exact, ...prefix, ...byName].slice(0, 7).forEach((c, i) => {
-      scored.push([(i === 0 && exact.length ? 96 : 78) - i, { cmd: c, desc: `${meta(c).name}${quote(c)}` }]);
+      const tag = meta(c).asset !== 'crypto' ? ` · ${ASSET_LABEL[meta(c).asset].toLowerCase()}` : '';
+      scored.push([(i === 0 && exact.length ? 96 : 78) - i, { cmd: c, desc: `${meta(c).name}${tag}${quote(c)}` }]);
     });
     // an exact coin also offers its pairs against the majors
     if (exact.length) {

@@ -4,7 +4,7 @@ import { arrow, fmtPct, fmtPrice, fmtUsd } from '../lib/format';
 import { market } from '../lib/market';
 import { marketCap, useSupply } from '../lib/mcap';
 import { useStore } from '../lib/store';
-import { plainName, addMyCoin, meta, removeMyCoin, useAllCoins, useMyCoins, type Coin } from '../lib/symbols';
+import { plainName, addMyCoin, meta, removeMyCoin, useMyCoins, type Coin, useSearchable } from '../lib/symbols';
 
 /** A tiny buzz on taps, where the phone supports it. */
 export function tap() {
@@ -73,7 +73,7 @@ export function Star({ coin }: { coin: Coin }) {
 /** Full-screen coin search. */
 export function CoinSheet({ onPick, onClose }: { onPick: (c: Coin) => void; onClose: () => void }) {
   const [q, setQ] = useState('');
-  const all = useAllCoins();
+  const all = useSearchable();
   const tickers = useStore(market, (s) => s.tickers);
   const supply = useSupply();
 

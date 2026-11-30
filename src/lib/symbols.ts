@@ -16,7 +16,28 @@ export interface CoinMeta {
   bigLiq: number;
   /** where prices and candles come from: Binance futures, or Bybit for coins Binance doesn't list */
   src: 'binance' | 'bybit';
+  /** crypto, or a tokenized stock / ETF / commodity (traded as a perpetual on the exchange) */
+  asset: 'crypto' | 'stock' | 'commodity';
 }
+
+export const ASSET_LABEL: Record<CoinMeta['asset'], string> = { crypto: '', stock: 'Stock', commodity: 'Commodity' };
+
+/** Names for tokenized assets Bybit doesn't name for us. */
+const TRADFI_NAMES: Record<string, string> = {
+  XAU: 'Gold',
+  XAG: 'Silver',
+  XPT: 'Platinum',
+  XPD: 'Palladium',
+  CL: 'WTI crude oil',
+  BZ: 'Brent crude oil',
+  NATGAS: 'Natural gas',
+  COPPER: 'Copper',
+  HK0700: 'Tencent (HK 0700)',
+  HK1810: 'Xiaomi (HK 1810)',
+  HK0992: 'Lenovo (HK 0992)',
+  SPY: 'S&P 500 ETF',
+  QQQ: 'Nasdaq 100 ETF',
+};
 
 const KNOWN: Record<string, { name: string; bigLiq: number; priceDecimals?: number }> = {
   BTC: { name: 'Bitcoin', bigLiq: 250_000, priceDecimals: 1 },
@@ -57,6 +78,7 @@ function synth(coin: Coin, decimals: number | null = null, src: CoinMeta['src'] 
     priceDecimals: k?.priceDecimals ?? decimals,
     bigLiq: k?.bigLiq ?? 25_000,
     src,
+    asset: 'crypto',
   };
 }
 
@@ -134,11 +156,31 @@ function loadMyCoins(): Coin[] {
   return [...DEFAULT_COINS];
 }
 
-export const coinsStore = createStore({ myCoins: loadMyCoins(), all: [...DEFAULT_COINS] as Coin[], loaded: false });
+export const coinsStore = createStore({
+  myCoins: loadMyCoins(),
+  /** every crypto coin */
+  all: [...DEFAULT_COINS] as Coin[],
+  /** tokenized stocks, ETFs and commodities */
+  stocks: [] as Coin[],
+  /** crypto + stocks: what the searches offer */
+  searchable: [...DEFAULT_COINS] as Coin[],
+  loaded: false,
+});
 
 export const getMyCoins = () => coinsStore.get().myCoins;
 export const useMyCoins = () => useStore(coinsStore, (s) => s.myCoins);
 export const useAllCoins = () => useStore(coinsStore, (s) => s.all);
+export const useStocks = () => useStore(coinsStore, (s) => s.stocks);
+export const useSearchable = () => useStore(coinsStore, (s) => s.searchable);
+const publishUniverse = () => {
+  const keys = [...universe.keys()];
+  const all = keys.filter((c) => universe.get(c)!.asset === 'crypto');
+  const stocks = keys.filter((c) => universe.get(c)!.asset !== 'crypto');
+  coinsStore.set({ all, stocks, searchable: [...all, ...stocks], loaded: true });
+};
+/** Bybit symbol → our id (a Bybit stock can be stored under a cleaner name: AMDSTOCK → AMD) */
+const bybitCoin = new Map<string, Coin>();
+export const coinOfBybitSymbol = (symbol: string): Coin | null => bybitCoin.get(symbol) ?? null;
 
 function saveMyCoins(list: Coin[]) {
   coinsStore.set({ myCoins: list });
@@ -163,13 +205,21 @@ export async function loadUniverse() {
     const res = await fetch('https://fapi.binance.com/fapi/v1/exchangeInfo');
     const j = await res.json();
     for (const s of j.symbols ?? []) {
-      // crypto only: Binance also lists stocks/commodities (NVDA, XAU…) under other contract types
-      if (s.contractType !== 'PERPETUAL' || s.quoteAsset !== 'USDT' || s.status !== 'TRADING' || s.underlyingType !== 'COIN') continue;
+      if (s.quoteAsset !== 'USDT' || s.status !== 'TRADING') continue;
+      const crypto = s.contractType === 'PERPETUAL' && s.underlyingType === 'COIN';
+      // tokenized stocks (US, Hong Kong, Korea, China) and commodities (gold, oil…)
+      const tradfi = s.contractType === 'TRADIFI_PERPETUAL' && /EQUITY|COMMODITY/.test(s.underlyingType ?? '');
+      if (!crypto && !tradfi) continue;
       const tick: string | undefined = s.filters?.find((f: { filterType: string }) => f.filterType === 'PRICE_FILTER')?.tickSize;
       const dec = tick ? (tick.replace(/0+$/, '').split('.')[1] ?? '').length : null;
-      universe.set(s.baseAsset, synth(s.baseAsset, dec));
+      const m = synth(s.baseAsset, dec);
+      if (tradfi) {
+        m.asset = s.underlyingType === 'COMMODITY' ? 'commodity' : 'stock';
+        m.name = TRADFI_NAMES[s.baseAsset] ?? s.baseAsset;
+      }
+      universe.set(s.baseAsset, m);
     }
-    coinsStore.set({ all: [...universe.keys()], loaded: true });
+    publishUniverse();
   } catch {
     /* keep defaults */
   }
@@ -181,7 +231,22 @@ export async function loadUniverse() {
     for (const s of j.result?.list ?? []) {
       const base: string = s.baseCoin;
       if (s.quoteCoin !== 'USDT' || s.status !== 'Trading' || s.contractType !== 'LinearPerpetual') continue;
-      if ((s.symbolType ?? '') !== '' && s.symbolType !== 'innovation') continue;
+      const type: string = s.symbolType ?? '';
+      if (type === 'stock' || type === 'ETF' || type === 'commodity') {
+        // a stock Binance also lists keeps Binance's feed; Bybit just gives it its full name
+        const plain = base.replace(/STOCK$/, '');
+        const known = universe.get(base) ?? universe.get(plain);
+        if (known) {
+          if (known.asset !== 'crypto' && known.name === known.coin && s.fullName) known.name = s.fullName;
+          continue;
+        }
+        const id = universe.has(plain) || !plain ? base : plain;
+        universe.set(id, { ...synth(id, s.priceScale != null ? +s.priceScale : null, 'bybit'), binance: s.symbol, bybit: s.symbol, asset: type === 'commodity' ? 'commodity' : 'stock', name: s.fullName || base });
+        bybitOnly.add(s.symbol);
+        bybitCoin.set(s.symbol, id);
+        continue;
+      }
+      if (type !== '' && type !== 'innovation') continue;
       if (!base || skip.has(base) || /\d{3,}$/.test(base) || universe.has(base)) continue;
       // the same coin under another unit name (Binance 1MBABYDOGE vs Bybit 1000000BABYDOGE)
       const m = base.match(UNIT_RE);
@@ -189,8 +254,9 @@ export async function loadUniverse() {
       if (!m && resolveCoin(base)) continue;
       universe.set(base, { ...synth(base, s.priceScale != null ? +s.priceScale : null, 'bybit'), name: s.fullName && s.fullName !== base ? s.fullName : base });
       bybitOnly.add(s.symbol);
+      bybitCoin.set(s.symbol, base);
     }
-    coinsStore.set({ all: [...universe.keys()], loaded: true });
+    publishUniverse();
   } catch {
     /* Binance coins only */
   }

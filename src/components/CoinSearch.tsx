@@ -3,7 +3,7 @@ import { arrow, dirClass, fmtPct, fmtPrice, fmtUsd } from '../lib/format';
 import { market, pairTicker } from '../lib/market';
 import { toCoinOrPair } from '../windows/commands';
 import { useStore } from '../lib/store';
-import { isPair, pairParts, pairScale, plainName, meta, useAllCoins, type Coin } from '../lib/symbols';
+import { isPair, pairParts, pairScale, plainName, meta, type Coin, useSearchable, ASSET_LABEL } from '../lib/symbols';
 
 interface Props {
   onPick: (coin: Coin) => void;
@@ -21,7 +21,7 @@ interface Props {
 export function CoinSearch({ onPick, onClose, active = [], placeholder = 'Search coin — DOGE, PEPE, HYPE…', className = '', style, allowPairs = false }: Props) {
   const [q, setQ] = useState('');
   const [sel, setSel] = useState(0);
-  const all = useAllCoins();
+  const all = useSearchable();
   const tickers = useStore(market, (s) => s.tickers);
 
   const results = useMemo(() => {
@@ -86,7 +86,10 @@ export function CoinSearch({ onPick, onClose, active = [], placeholder = 'Search
               }}
             >
               <b>{c}</b>
-              <span className="muted small">{meta(c).name !== c ? meta(c).name : ''}</span>
+              <span className="muted small">
+                {meta(c).asset !== 'crypto' && <i className="asset-tag">{ASSET_LABEL[meta(c).asset]}</i>}
+                {meta(c).name !== c ? meta(c).name : ''}
+              </span>
               <span className="r">{fmtPrice(c, t?.last)}</span>
               <span className={`r ${dirClass(t?.chgPct)}`}>
                 {arrow(t?.chgPct)} {fmtPct(t?.chgPct)}

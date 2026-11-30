@@ -2183,3 +2183,17 @@ span.pin.on {
 .seg button.vs-btn.on {
   background: #2a1d08;
 }
+
+.asset-tag {
+  display: inline-block;
+  margin-right: 5px;
+  padding: 0 4px;
+  border: 1px solid #3b6ea5;
+  border-radius: 2px;
+  color: #7fb2ff;
+  font-size: 9px;
+  font-style: normal;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
