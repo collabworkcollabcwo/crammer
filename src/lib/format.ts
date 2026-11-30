@@ -5,7 +5,11 @@ export function fmtPrice(coin: Coin, v: number | undefined | null): string {
   const a = Math.abs(v);
   const known = meta(coin).priceDecimals;
   // tiny ratios (PEPE/BTC …): significant digits instead of a wall of zeros
-  if (known == null && a > 0 && a < 0.001) return v.toPrecision(4);
+  if (known == null && a > 0 && a < 0.001) {
+    // 0.00000000005983 rather than 5.983e-11
+    const dp = Math.min(20, Math.ceil(-Math.log10(a)) + 3);
+    return v.toFixed(dp);
+  }
   const d = known ?? (a >= 1000 ? 1 : a >= 10 ? 3 : a >= 0.1 ? 4 : 6);
   return v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
 }

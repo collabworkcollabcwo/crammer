@@ -115,7 +115,7 @@ function universe(): Coin[] {
   const tickers = market.get().tickers;
   return coinsStore
     .get()
-    .all.filter((c) => tickers[c] && !NOT_MOVERS.has(c))
+    .all.filter((c) => tickers[c] && !NOT_MOVERS.has(c) && meta(c).src === 'binance')
     .sort((a, b) => tickers[b]!.quoteVol24 - tickers[a]!.quoteVol24)
     .slice(0, EMA_COINS);
 }

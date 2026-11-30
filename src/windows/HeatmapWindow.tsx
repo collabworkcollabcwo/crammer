@@ -488,7 +488,7 @@ function MarketMap({ w, h, view, tf, emaTf, emaMode, setHover }: { w: number; h:
                   {volText && <i style={{ fontSize: volFs }}>{volText}</i>}
                   {big && roomForSecond && <i style={{ fontSize: Math.max(9, fs * 0.45) }}>{second}</i>}
                   {big && r.h > 64 && movers && mc != null && <i style={{ fontSize: Math.max(9, fs * 0.42) }}>MC {fmtUsd(mc)}</i>}
-                  {gap && r.h > 46 && r.w > 50 && <i style={{ fontSize: Math.max(9, fs * 0.42) }}>{gap.rvol >= SPIKE_RVOL ? '🔥 ' : ''}Vol {gap.rvol.toFixed(1)}×</i>}
+                  {gap && r.h > 46 && r.w > 50 && <i style={{ fontSize: Math.max(9, fs * 0.42) }}>Vol {gap.rvol.toFixed(1)}×</i>}
                 </div>
               )}
             </div>

@@ -14,6 +14,8 @@ export interface CoinMeta {
   priceDecimals: number | null; // null = not known yet, guess from price
   /** liquidation size (USD) that counts as "big" for this coin */
   bigLiq: number;
+  /** where prices and candles come from: Binance futures, or Bybit for coins Binance doesn't list */
+  src: 'binance' | 'bybit';
 }
 
 const KNOWN: Record<string, { name: string; bigLiq: number; priceDecimals?: number }> = {
@@ -42,7 +44,7 @@ const LS_KEY = 'term.coins.v1';
 const universe = new Map<Coin, CoinMeta>();
 const okxCtVal = new Map<Coin, number>();
 
-function synth(coin: Coin, decimals: number | null = null): CoinMeta {
+function synth(coin: Coin, decimals: number | null = null, src: CoinMeta['src'] = 'binance'): CoinMeta {
   const k = KNOWN[coin];
   return {
     coin,
@@ -54,8 +56,44 @@ function synth(coin: Coin, decimals: number | null = null): CoinMeta {
     hl: coin,
     priceDecimals: k?.priceDecimals ?? decimals,
     bigLiq: k?.bigLiq ?? 25_000,
+    src,
   };
 }
+
+/*
+ * Exchanges quote small coins per 1000 (1000PEPE), 10000 or a million (1000000BABYDOGE / 1MBABYDOGE).
+ * Everywhere you can type the plain name (PEPE) and pairs are priced per real coin.
+ */
+const UNIT_RE = /^(1000000|10000|1000|1M)([A-Z].*)$/;
+/** how many real coins one quoted unit is */
+export function unitMult(coin: Coin): number {
+  const m = coin.match(UNIT_RE);
+  if (!m) return 1;
+  return m[1] === '1000' ? 1e3 : m[1] === '10000' ? 1e4 : 1e6;
+}
+/** "1000PEPE" → "PEPE" (when that name leads back to it) */
+export function plainName(coin: Coin): string {
+  const m = coin.match(UNIT_RE);
+  return m && resolveCoin(m[2]) === coin ? m[2] : coin;
+}
+/** What the user typed → the coin id: "PEPE" → "1000PEPE"; null if no such coin. */
+export function resolveCoin(s: string): Coin | null {
+  const c = s.toUpperCase();
+  if (!universe.size) return DEFAULT_COINS.includes(c) || getMyCoins().includes(c) ? c : null;
+  if (universe.has(c)) return c;
+  for (const p of ['1000', '1000000', '10000', '1M']) if (universe.has(p + c)) return p + c;
+  return null;
+}
+/** price of A in B, per real coin: multiply the raw ratio of the two quotes by this */
+export function pairScale(c: Coin): number {
+  const pp = pairParts(c);
+  return pp ? unitMult(pp[1]) / unitMult(pp[0]) : 1;
+}
+
+/** Bybit symbols of coins that only Bybit lists (read by the candle loader). */
+const bybitOnly = new Set<string>();
+export const isBybitSymbol = (symbol: string) => bybitOnly.has(symbol);
+export const isBinanceCoin = (c: Coin) => meta(c).src === 'binance';
 
 /** Full coin names from CoinGecko ("DOGE" -> "Dogecoin"), filled in by mcap.ts. */
 const extraNames: Record<string, string> = {};
@@ -67,12 +105,15 @@ export function setCoinNames(names: Record<string, string>) {
 export const isPair = (c: Coin) => c.includes('/');
 export function pairParts(c: Coin): [Coin, Coin] | null {
   const i = c.indexOf('/');
-  return i > 0 && i < c.length - 1 ? [c.slice(0, i), c.slice(i + 1)] : null;
+  if (i <= 0 || i >= c.length - 1) return null;
+  const a = c.slice(0, i);
+  const b = c.slice(i + 1);
+  return [resolveCoin(a) ?? a, resolveCoin(b) ?? b];
 }
 
 export function meta(coin: Coin): CoinMeta {
   const pp = pairParts(coin);
-  if (pp) return { ...synth(pp[0]), coin, name: `${meta(pp[0]).name} priced in ${pp[1]}`, priceDecimals: null, bigLiq: Infinity };
+  if (pp) return { ...meta(pp[0]), coin, name: `${meta(pp[0]).name} priced in ${plainName(pp[1])}`, priceDecimals: null, bigLiq: Infinity };
   const m = universe.get(coin) ?? synth(coin);
   if (m.name === coin) {
     const n = extraNames[coin.replace(/^(1000000|1000|1M)/, '')];
@@ -113,8 +154,7 @@ export function removeMyCoin(c: Coin) {
 }
 
 export function isCoin(s: string): boolean {
-  const c = s.toUpperCase();
-  return universe.size ? universe.has(c) : DEFAULT_COINS.includes(c) || getMyCoins().includes(c);
+  return resolveCoin(s) !== null;
 }
 
 /** Load all Binance USDT perps (and OKX contract sizes for liquidation math). */
@@ -132,6 +172,27 @@ export async function loadUniverse() {
     coinsStore.set({ all: [...universe.keys()], loaded: true });
   } catch {
     /* keep defaults */
+  }
+  // coins only Bybit lists (CRO, MNT, OKB…); its stocks, ETFs and forex are left out
+  try {
+    const res = await fetch('https://api.bybit.com/v5/market/instruments-info?category=linear&limit=1000');
+    const j = await res.json();
+    const skip = new Set(['ETHBTC', 'USDE', 'USD1', 'RLUSD', 'USDC']);
+    for (const s of j.result?.list ?? []) {
+      const base: string = s.baseCoin;
+      if (s.quoteCoin !== 'USDT' || s.status !== 'Trading' || s.contractType !== 'LinearPerpetual') continue;
+      if ((s.symbolType ?? '') !== '' && s.symbolType !== 'innovation') continue;
+      if (!base || skip.has(base) || /\d{3,}$/.test(base) || universe.has(base)) continue;
+      // the same coin under another unit name (Binance 1MBABYDOGE vs Bybit 1000000BABYDOGE)
+      const m = base.match(UNIT_RE);
+      if (m && resolveCoin(m[2])) continue;
+      if (!m && resolveCoin(base)) continue;
+      universe.set(base, { ...synth(base, s.priceScale != null ? +s.priceScale : null, 'bybit'), name: s.fullName && s.fullName !== base ? s.fullName : base });
+      bybitOnly.add(s.symbol);
+    }
+    coinsStore.set({ all: [...universe.keys()], loaded: true });
+  } catch {
+    /* Binance coins only */
   }
   try {
     const res = await fetch('https://www.okx.com/api/v5/public/instruments?instType=SWAP');

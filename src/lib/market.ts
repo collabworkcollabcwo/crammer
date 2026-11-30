@@ -6,7 +6,7 @@ import { BINANCE_WS, fetchOpenInterest } from './binance';
 import { startMcap } from './mcap';
 import { useMemo } from 'react';
 import { createStore, useStore } from './store';
-import { coinsStore, getMyCoins, loadUniverse, meta, pairParts, type Coin } from './symbols';
+import { coinsStore, getMyCoins, loadUniverse, meta, pairParts, type Coin, pairScale } from './symbols';
 import { reconnectingWs } from './ws';
 
 export interface Ticker {
@@ -59,10 +59,10 @@ export const market = createStore<MarketState>({
 });
 
 /** Ticker of a pair (ETH/BTC) from its two USDT tickers. */
-export function pairTicker(a: Ticker | undefined, b: Ticker | undefined): Ticker | undefined {
+export function pairTicker(a: Ticker | undefined, b: Ticker | undefined, scale = 1): Ticker | undefined {
   if (!a || !b || !b.last) return undefined;
-  const last = a.last / b.last;
-  const open = a.open24 && b.open24 ? a.open24 / b.open24 : last;
+  const last = (a.last / b.last) * scale;
+  const open = a.open24 && b.open24 ? (a.open24 / b.open24) * scale : last;
   return { last, open24: open, high24: Math.max(last, open), low24: Math.min(last, open), chgPct: open ? (last / open - 1) * 100 : 0, quoteVol24: a.quoteVol24, tick: 0, ts: Math.max(a.ts, b.ts) };
 }
 
@@ -72,7 +72,7 @@ export function useTicker(coin: Coin): Ticker | undefined {
   const a = useStore(market, (s) => s.tickers[pp ? pp[0] : coin]);
   const b = useStore(market, (s) => (pp ? s.tickers[pp[1]] : undefined));
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  return useMemo(() => (pp ? pairTicker(a, b) : a), [a, b, coin]);
+  return useMemo(() => (pp ? pairTicker(a, b, pairScale(coin)) : a), [a, b, coin]);
 }
 
 const DAY = 86_400_000;
@@ -206,6 +206,61 @@ function startBybit() {
   });
 }
 
+/** Prices for the coins only Bybit lists: one REST snapshot, then the ticker stream (it sends only changes). */
+function startBybitTickers() {
+  const syms = coinsStore
+    .get()
+    .all.filter((c) => meta(c).src === 'bybit')
+    .map((c) => meta(c).bybit);
+  if (!syms.length) return;
+  const want = new Set(syms);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const raw: Record<string, any> = {};
+  let dirty = new Set<string>();
+  const flush = () => {
+    if (!dirty.size) return;
+    const done = dirty;
+    dirty = new Set();
+    market.set((s) => {
+      const tickers = { ...s.tickers };
+      const funding = { ...s.funding };
+      for (const sym of done) {
+        const r = raw[sym];
+        const coin = sym.slice(0, -4);
+        const last = +r.lastPrice;
+        const open = +r.prevPrice24h || last;
+        if (!last) continue;
+        const prev = tickers[coin];
+        tickers[coin] = { last, open24: open, high24: +r.highPrice24h || last, low24: +r.lowPrice24h || last, chgPct: open ? (last / open - 1) * 100 : 0, quoteVol24: +r.turnover24h || 0, tick: prev ? (last > prev.last ? 1 : last < prev.last ? -1 : prev.tick) : 0, ts: Date.now() };
+        if (r.fundingRate != null) funding[coin] = { rate: +r.fundingRate, next: +r.nextFundingTime, mark: +r.markPrice, index: +r.indexPrice };
+      }
+      return { tickers, funding };
+    });
+  };
+  fetch('https://api.bybit.com/v5/market/tickers?category=linear')
+    .then((r) => r.json())
+    .then((j) => {
+      for (const r of j.result?.list ?? []) if (want.has(r.symbol)) (raw[r.symbol] = { ...raw[r.symbol], ...r }), dirty.add(r.symbol);
+      flush();
+    })
+    .catch(() => {});
+  reconnectingWs({
+    url: 'wss://stream.bybit.com/v5/public/linear',
+    ping: { every: 20_000, payload: JSON.stringify({ op: 'ping' }) },
+    onOpen: (ws) => {
+      // Bybit takes at most 10 topics per subscribe message
+      for (let i = 0; i < syms.length; i += 10) ws.send(JSON.stringify({ op: 'subscribe', args: syms.slice(i, i + 10).map((s) => `tickers.${s}`) }));
+    },
+    onMessage: (m) => {
+      const d = m.data;
+      if (!m.topic?.startsWith('tickers.') || !d?.symbol) return;
+      raw[d.symbol] = { ...raw[d.symbol], ...d };
+      dirty.add(d.symbol);
+    },
+  });
+  setInterval(flush, 500);
+}
+
 /* ---------------- OKX ---------------- */
 
 const okxToCoin = (inst: string): Coin | null => (typeof inst === 'string' && inst.endsWith('-USDT-SWAP') ? inst.slice(0, -10) : null);
@@ -287,6 +342,7 @@ async function pollOi() {
   await Promise.all(
     [...new Set([...getMyCoins(), ...oiExtra])].map(async (coin) => {
       try {
+        if (meta(coin).src !== 'binance') return; // open interest comes from Binance
         const oiCoins = await fetchOpenInterest(meta(coin).binance);
         market.set((s) => ({ oi: { ...s.oi, [coin]: oiCoins } }));
       } catch {
@@ -321,7 +377,7 @@ let started = false;
 export function startMarket() {
   if (started) return;
   started = true;
-  loadUniverse();
+  loadUniverse().then(startBybitTickers);
   startMcap(() =>
     coinsStore.get().all.flatMap((coin) => {
       const t = market.get().tickers[coin];

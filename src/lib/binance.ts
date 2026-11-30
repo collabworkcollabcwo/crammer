@@ -1,4 +1,5 @@
-import { isSpotInterval, type Interval } from './symbols';
+import { isBybitSymbol, isSpotInterval, type Interval } from './symbols';
+import { reconnectingWs } from './ws';
 
 const REST = 'https://fapi.binance.com';
 const SPOT_REST = 'https://api.binance.com';
@@ -82,7 +83,66 @@ async function fetch1sFromTrades(symbol: string, endTime?: number): Promise<Cand
   return out;
 }
 
+/* ---------------- Bybit (coins Binance futures doesn't list) ---------------- */
+
+const BYBIT_IV: Partial<Record<Interval, string>> = { '1m': '1', '5m': '5', '15m': '15', '1h': '60', '2h': '120', '4h': '240', '1d': 'D', '1w': 'W' };
+const BYBIT_WS = 'wss://stream.bybit.com/v5/public/linear';
+
+// Bybit has no taker-buy split; half is the neutral guess
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const bybitCandle = (start: number, o: any, h: any, l: any, c: any, v: any, q: any, closed: boolean): Candle => ({
+  time: start,
+  open: +o,
+  high: +h,
+  low: +l,
+  close: +c,
+  volume: +v,
+  quoteVolume: +q,
+  takerBuyQuote: +q / 2,
+  trades: 0,
+  closed,
+});
+
+async function fetchBybitKlines(symbol: string, interval: Interval, limit: number, endTime?: number): Promise<Candle[]> {
+  const iv = BYBIT_IV[interval];
+  if (!iv) throw new Error(`${interval} candles aren’t available for this coin — pick 1m or higher`);
+  const q = new URLSearchParams({ category: 'linear', symbol, interval: iv, limit: String(Math.min(1000, limit)) });
+  if (endTime) q.set('end', String(endTime));
+  const res = await fetch(`https://api.bybit.com/v5/market/kline?${q}`);
+  if (!res.ok) throw new Error(`klines ${res.status}`);
+  const j = await res.json();
+  const rows: string[][] = j.result?.list ?? [];
+  const now = Date.now();
+  const step = INTERVAL_STEP[interval];
+  return rows.reverse().map((r) => bybitCandle(+r[0], r[1], r[2], r[3], r[4], r[5], r[6], +r[0] + step <= now));
+}
+const INTERVAL_STEP: Record<Interval, number> = { '1s': 1e3, '1m': 6e4, '5m': 3e5, '15m': 9e5, '1h': 36e5, '2h': 72e5, '4h': 144e5, '1d': 864e5, '1w': 6048e5 };
+
+/** Live candles for a perp, from whichever exchange lists it. Returns a stop function. */
+export function streamKlines(symbol: string, interval: Interval, onCandle: (c: Candle) => void): () => void {
+  if (isBybitSymbol(symbol)) {
+    const topic = `kline.${BYBIT_IV[interval]}.${symbol}`;
+    return reconnectingWs({
+      url: BYBIT_WS,
+      ping: { every: 20_000, payload: JSON.stringify({ op: 'ping' }) },
+      onOpen: (ws) => ws.send(JSON.stringify({ op: 'subscribe', args: [topic] })),
+      onMessage: (m) => {
+        if (m.topic !== topic || !Array.isArray(m.data)) return;
+        for (const k of m.data) onCandle(bybitCandle(+k.start, k.open, k.high, k.low, k.close, k.volume, k.turnover, !!k.confirm));
+      },
+    });
+  }
+  return reconnectingWs({
+    url: `${BINANCE_WS}?streams=${symbol.toLowerCase()}@kline_${interval}`,
+    onMessage: (m) => {
+      const k = m.data?.k;
+      if (k) onCandle(wsKlineToCandle(k));
+    },
+  });
+}
+
 export async function fetchKlines(symbol: string, interval: Interval, limit = 500, endTime?: number): Promise<Candle[]> {
+  if (isBybitSymbol(symbol)) return fetchBybitKlines(symbol, interval, limit, endTime);
   const spot = isSpotInterval(interval);
   if (spot && noSpot.has(symbol)) return fetch1sFromTrades(symbol, endTime);
   const q = new URLSearchParams({ symbol, interval, limit: String(spot ? Math.min(limit, 1000) : limit) });
@@ -99,17 +159,17 @@ export async function fetchKlines(symbol: string, interval: Interval, limit = 50
   return rows.map((r) => rowToCandle(r, (r[6] as number) < now));
 }
 
-/** One coin priced in another: A/B from the two USDT candles of the same bar. */
-export function ratioCandle(a: Candle, b: Candle): Candle {
-  const open = a.open / b.open;
-  const close = a.close / b.close;
+/** One coin priced in another: A/B from the two USDT candles of the same bar (× scale for per-1000 quotes). */
+export function ratioCandle(a: Candle, b: Candle, scale = 1): Candle {
+  const open = (a.open / b.open) * scale;
+  const close = (a.close / b.close) * scale;
   return {
     time: a.time,
     open,
     close,
     // the true high/low of a ratio isn't knowable from two OHLC bars — bound it sensibly
-    high: Math.max(open, close, a.high / b.high),
-    low: Math.min(open, close, a.low / b.low),
+    high: Math.max(open, close, (a.high / b.high) * scale),
+    low: Math.min(open, close, (a.low / b.low) * scale),
     volume: a.volume,
     quoteVolume: a.quoteVolume,
     takerBuyQuote: a.takerBuyQuote,
@@ -118,13 +178,13 @@ export function ratioCandle(a: Candle, b: Candle): Candle {
   };
 }
 
-export async function fetchPairKlines(symA: string, symB: string, interval: Interval, limit = 500, endTime?: number) {
+export async function fetchPairKlines(symA: string, symB: string, interval: Interval, limit = 500, endTime?: number, scale = 1) {
   const [A, B] = await Promise.all([fetchKlines(symA, interval, limit, endTime), fetchKlines(symB, interval, limit, endTime)]);
   const byTime = new Map(B.map((c) => [c.time, c]));
   const candles: Candle[] = [];
   for (const a of A) {
     const b = byTime.get(a.time);
-    if (b) candles.push(ratioCandle(a, b));
+    if (b) candles.push(ratioCandle(a, b, scale));
   }
   return { candles, lastA: A[A.length - 1] as Candle | undefined, lastB: B[B.length - 1] as Candle | undefined };
 }

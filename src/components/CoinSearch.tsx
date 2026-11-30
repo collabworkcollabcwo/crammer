@@ -1,8 +1,9 @@
 import { useMemo, useState, type CSSProperties } from 'react';
 import { arrow, dirClass, fmtPct, fmtPrice, fmtUsd } from '../lib/format';
-import { market } from '../lib/market';
+import { market, pairTicker } from '../lib/market';
+import { toCoinOrPair } from '../windows/commands';
 import { useStore } from '../lib/store';
-import { meta, useAllCoins, type Coin } from '../lib/symbols';
+import { isPair, pairParts, pairScale, plainName, meta, useAllCoins, type Coin } from '../lib/symbols';
 
 interface Props {
   onPick: (coin: Coin) => void;
@@ -12,10 +13,12 @@ interface Props {
   placeholder?: string;
   className?: string;
   style?: CSSProperties;
+  /** also offer a pair when the text names two coins ("ETHSOL", "pepe fartcoin", "BONK/PEPE") */
+  allowPairs?: boolean;
 }
 
 /** Search every Binance USDT perp, ranked by 24h volume. */
-export function CoinSearch({ onPick, onClose, active = [], placeholder = 'Search coin — DOGE, PEPE, HYPE…', className = '', style }: Props) {
+export function CoinSearch({ onPick, onClose, active = [], placeholder = 'Search coin — DOGE, PEPE, HYPE…', className = '', style, allowPairs = false }: Props) {
   const [q, setQ] = useState('');
   const [sel, setSel] = useState(0);
   const all = useAllCoins();
@@ -26,11 +29,17 @@ export function CoinSearch({ onPick, onClose, active = [], placeholder = 'Search
     const vol = (c: Coin) => tickers[c]?.quoteVol24 ?? 0;
     const list = all.filter((c) => {
       if (!query) return true;
-      return c.includes(query) || meta(c).name.toUpperCase().includes(query);
+      return c.includes(query) || plainName(c).includes(query) || meta(c).name.toUpperCase().includes(query);
     });
     // exact > prefix > contains; then by volume
-    const rank = (c: Coin) => (c === query ? 3 : c.startsWith(query) || c.replace(/^1000/, '').startsWith(query) ? 2 : 1);
-    return list.sort((a, b) => rank(b) - rank(a) || vol(b) - vol(a)).slice(0, 12);
+    const rank = (c: Coin) => (c === query ? 3 : c.startsWith(query) || plainName(c).startsWith(query) ? 2 : 1);
+    const sorted = list.sort((a, b) => rank(b) - rank(a) || vol(b) - vol(a)).slice(0, 12);
+    if (allowPairs && query) {
+      const toks = query.split(/\s+/).filter((t) => !/^(VS|IN|\/)$/.test(t));
+      const pair = toks.length === 2 ? toCoinOrPair(`${toks[0]}/${toks[1]}`) : toks.length === 1 ? toCoinOrPair(toks[0]) : null;
+      if (pair && isPair(pair)) return [pair, ...sorted.slice(0, 11)];
+    }
+    return sorted;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q, all, Math.floor(Date.now() / 30_000)]);
 
@@ -61,9 +70,10 @@ export function CoinSearch({ onPick, onClose, active = [], placeholder = 'Search
         }}
       />
       <div className="ind-list">
-        {results.length === 0 && <div className="muted ind-empty">No Binance perp matches "{q}"</div>}
+        {results.length === 0 && <div className="muted ind-empty">No coin matches "{q}"</div>}
         {results.map((c, i) => {
-          const t = tickers[c];
+          const pp = pairParts(c);
+          const t = pp ? pairTicker(tickers[pp[0]], tickers[pp[1]], pairScale(c)) : tickers[c];
           const on = active.includes(c);
           return (
             <div

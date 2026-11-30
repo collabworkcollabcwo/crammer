@@ -8,25 +8,25 @@ import {
   LineStyle,
   type IChartApi,
   type ISeriesApi,
-  type Logical,
   type UTCTimestamp,
 } from 'lightweight-charts';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { BINANCE_SPOT_WS, BINANCE_WS, fetchKlines, fetchPairKlines, ratioCandle, tradeTo1s, uses1sTrades, wsKlineToCandle, type Candle } from '../lib/binance';
+import { BINANCE_SPOT_WS, BINANCE_WS, fetchKlines, fetchPairKlines, ratioCandle, streamKlines, tradeTo1s, uses1sTrades, wsKlineToCandle, type Candle } from '../lib/binance';
 import { fmtPct, fmtPrice, fmtTime, fmtUsd } from '../lib/format';
-import { DRAW_COLORS, DrawingsPrimitive, newDrawingId, TOOLS, toolInfo, type Drawing, type DrawPoint, type DrawTool } from '../lib/drawings';
+import { DrawingManager } from 'lightweight-charts-drawing';
+import { DrawStyleBar, DrawToolbar } from '../components/DrawToolbar';
 import { LiqLinesPrimitive } from '../lib/liqLines';
 import { LIQ_LINE_MIN, LIQ_LINES_ALL_MAX, liqOverlay } from '../lib/liqOverlay';
 import { market, useTicker } from '../lib/market';
 import { marketCap, useSupply } from '../lib/mcap';
 import { reconnectingWs } from '../lib/ws';
-import { INTERVAL_LABEL, INTERVAL_MS, INTERVALS, isSpotInterval, meta as coinMeta, pairParts, useMyCoins, type Coin, type Interval } from '../lib/symbols';
+import { INTERVAL_LABEL, INTERVALS, isSpotInterval, meta as coinMeta, pairParts, useMyCoins, type Coin, type Interval, isBybitSymbol, pairScale, plainName, isPair } from '../lib/symbols';
 import { CoinSearch } from '../components/CoinSearch';
 import { alpha, BG, BORDER, DOWN, GRID, MONO, MUTED, toChartTime, UP } from '../lib/theme';
 import { computeIndicator, DEFAULT_INDICATORS, IND_DEFS, indLabel, knownSpecs, makeSpec, PALETTE, searchIndicators, type IndSpec, type IndType } from '../lib/indicators';
 import { LOOKBACK, VERDICT_INFO, verdictText, verdictTone, volumeStats, type VolStat } from '../lib/volume';
 import { WindowFrame } from './WindowFrame';
-import { setWinProps, type Win } from './workspace';
+import { setWinProps, workspace, type Win } from './workspace';
 
 
 function volColor(c: Candle, s?: VolStat) {
@@ -48,6 +48,9 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
   const meta = coinMeta(coin);
   const myCoins = useMyCoins();
   const [coinSearch, setCoinSearch] = useState(false);
+  /** picking the coin to price this one in (ETH → ETH/BTC) */
+  const [vsSearch, setVsSearch] = useState(false);
+  const basePart = pairParts(coin)?.[0] ?? coin;
   const coinButtons = myCoins.includes(coin) ? myCoins : [...myCoins, coin];
 
   const [searchOpen, setSearchOpen] = useState(false);
@@ -82,22 +85,18 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
   const intervalRef = useRef(interval);
   intervalRef.current = interval;
 
-  /* ---- drawings ---- */
-  const drawPrimRef = useRef<DrawingsPrimitive | null>(null);
-  const [drawOpen, setDrawOpen] = useState(false);
-  const [tool, setTool] = useState<DrawTool | 'erase' | null>(null);
-  const [drawColor, setDrawColor] = useState(() => localStorage.getItem('term.drawcolor') || DRAW_COLORS[0]);
-  const [draft, setDraftState] = useState<Drawing | null>(null);
-  // the half-drawn shape is read by pointer handlers that can fire before React re-renders → keep it in a ref too
-  const draftRef = useRef<Drawing | null>(null);
-  const setDraft = (d: Drawing | null) => {
-    draftRef.current = d;
-    setDraftState(d);
+  /* ---- drawings: the open-source lightweight-charts-drawing library, saved per coin in the window ---- */
+  const [dm, setDm] = useState<DrawingManager | null>(null);
+  const [drawOpen, setDrawOpenState] = useState(() => localStorage.getItem('term.draw.open') !== '0');
+  const setDrawOpen = (v: boolean) => {
+    localStorage.setItem('term.draw.open', v ? '1' : '0');
+    setDrawOpenState(v);
   };
-  const drawings = useMemo(() => win.props.drawings ?? [], [win.props.drawings]);
-  const mine = useMemo(() => drawings.filter((d) => d.coin === coin), [drawings, coin]);
+  const drawingsJson = win.props.drawings?.[coin] ?? '[]';
   const hidden = !!win.props.drawHidden;
-  const saveDrawings = (next: Drawing[]) => setWinProps(win.id, { drawings: next });
+  /** the JSON the manager holds right now (to tell our own saves from undo / paste / another coin) */
+  const heldJson = useRef<string | null>(null);
+  const importing = useRef(false);
   const lastLegend = useRef<Legend | null>(null);
 
   const ticker = useTicker(coin);
@@ -144,32 +143,38 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
     candles.attachPrimitive(liqLines);
     liqLinesRef.current = liqLines;
 
-    // drawings: a time (ms) ↔ x mapping that also works left of the history and in the future
-    const timeToLogical = (t: number): number | null => {
-      const cs = dataRef.current.candles;
-      const n = cs.length;
-      if (!n) return null;
-      const step = INTERVAL_MS[intervalRef.current];
-      if (t <= cs[0].time) return (t - cs[0].time) / step;
-      if (t >= cs[n - 1].time) return n - 1 + (t - cs[n - 1].time) / step;
-      let lo = 0;
-      let hi = n - 1;
-      while (hi - lo > 1) {
-        const mid = (lo + hi) >> 1;
-        if (cs[mid].time <= t) lo = mid;
-        else hi = mid;
-      }
-      return lo + (t - cs[lo].time) / Math.max(1, cs[hi].time - cs[lo].time);
-    };
-    const drawPrim = new DrawingsPrimitive({
-      timeToX: (t) => {
-        const l = timeToLogical(t);
-        return l == null ? null : chart.timeScale().logicalToCoordinate(l as Logical);
+    // drawing tools; bars with volume feed the volume profiles and anchored VWAP
+    let barsCache: { key: string; bars: { time: UTCTimestamp; open: number; high: number; low: number; close: number; volume: number }[] } = { key: '', bars: [] };
+    const manager = new DrawingManager(chart, candles, {
+      magnet: 'weak',
+      dragToPlace: true,
+      bars: () => {
+        const cs = dataRef.current.candles;
+        const key = `${cs.length}:${cs[0]?.time}:${cs[cs.length - 1]?.time}:${cs[cs.length - 1]?.close}`;
+        if (key !== barsCache.key) barsCache = { key, bars: cs.map((c) => ({ time: toChartTime(c.time) as UTCTimestamp, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.quoteVolume })) };
+        return barsCache.bars;
       },
-      fmtPrice: (p) => fmtPrice(coinRef.current, p),
     });
-    candles.attachPrimitive(drawPrim);
-    drawPrimRef.current = drawPrim;
+    // text tools: ask for the text where it was placed
+    manager.on('textEdit', (d) => {
+      const text = window.prompt('Text', (d as { text?: string }).text ?? '');
+      if (text != null) manager.update({ ...d, text } as typeof d);
+    });
+    // every change is saved into the window (so Ctrl+Z, copy / paste and reload keep it), once a drag settles
+    let saveTimer: ReturnType<typeof setTimeout> | undefined;
+    manager.on('change', () => {
+      if (importing.current) return;
+      const key = coinRef.current;
+      const json = manager.exportJSON();
+      heldJson.current = json;
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(() => {
+        const w = workspace.get().wins.find((x) => x.id === win.id);
+        if (!w) return;
+        setWinProps(win.id, { drawings: { ...(w.props.drawings ?? {}), [key]: json } });
+      }, 250);
+    });
+    setDm(manager);
     chartRef.current = chart;
 
     chart.subscribeCrosshairMove((param) => {
@@ -208,6 +213,9 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
     };
 
     return () => {
+      clearTimeout(saveTimer);
+      manager.destroy();
+      setDm(null);
       chart.remove();
       chartRef.current = null;
       seriesRef.current = null;
@@ -251,102 +259,25 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
     };
   }, [coin]);
 
+  // load this coin's drawings (on open, on a coin switch, and when undo / paste changed them)
   useEffect(() => {
-    drawPrimRef.current?.set(hidden ? [] : mine, draft, null);
-  }, [mine, draft, hidden]);
-  // Esc drops the tool / the half-drawn shape
+    if (!dm || drawingsJson === heldJson.current) return;
+    importing.current = true;
+    dm.importJSON(drawingsJson);
+    importing.current = false;
+    heldJson.current = drawingsJson;
+  }, [dm, drawingsJson]);
   useEffect(() => {
-    if (!tool) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      setDraft(null);
-      setTool(null);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [tool]);
-
-  /** pointer position on the chart → (time, price) */
-  const toPoint = (e: React.PointerEvent): { pt: DrawPoint; x: number; y: number } | null => {
-    const chart = chartRef.current;
-    const s = seriesRef.current;
-    const cs = dataRef.current.candles;
-    if (!chart || !s || !cs.length) return null;
-    const r = el.current!.getBoundingClientRect();
-    const x = e.clientX - r.left;
-    const y = e.clientY - r.top;
-    const logical = chart.timeScale().coordinateToLogical(x);
-    const p = s.candles.coordinateToPrice(y);
-    if (logical == null || p == null) return null;
-    const n = cs.length;
-    const step = INTERVAL_MS[interval];
-    const l = logical as number;
-    let t: number;
-    if (l <= 0) t = cs[0].time + l * step;
-    else if (l >= n - 1) t = cs[n - 1].time + (l - (n - 1)) * step;
-    else {
-      const i = Math.floor(l);
-      t = cs[i].time + (l - i) * (cs[i + 1].time - cs[i].time);
-    }
-    return { pt: { t: Math.round(t), p: p as number }, x, y };
-  };
-  const drawStart = useRef<{ x: number; y: number } | null>(null);
-  const onDrawDown = (e: React.PointerEvent) => {
-    if (e.button !== 0 || !tool) return;
-    e.stopPropagation();
-    const hit = toPoint(e);
-    if (!hit) return;
-    if (tool === 'erase') {
-      const d = drawPrimRef.current?.hit(hit.x, hit.y, el.current!.clientWidth);
-      if (d) saveDrawings(drawings.filter((x) => x.id !== d.id));
-      return;
-    }
-    const info = toolInfo(tool);
-    const cur = draftRef.current;
-    if (cur) {
-      // second click of a click-click shape
-      saveDrawings([...drawings, { ...cur, pts: [cur.pts[0], hit.pt] }]);
-      setDraft(null);
-      setTool(null);
-      return;
-    }
-    if (info.clicks === 1) {
-      let text: string | undefined;
-      if (tool === 'text') {
-        text = window.prompt('Note text', '') ?? undefined;
-        if (!text) return;
-      }
-      saveDrawings([...drawings, { id: newDrawingId(), coin, tool, pts: [hit.pt], color: drawColor, text }]);
-      setTool(null);
-      return;
-    }
-    drawStart.current = { x: hit.x, y: hit.y };
-    try {
-      (e.target as HTMLElement).setPointerCapture(e.pointerId);
-    } catch {
-      /* not a real pointer */
-    }
-    setDraft({ id: newDrawingId(), coin, tool, pts: [hit.pt, hit.pt], color: drawColor });
-  };
-  const onDrawMove = (e: React.PointerEvent) => {
-    const cur = draftRef.current;
-    if (!cur) return;
-    const hit = toPoint(e);
-    if (hit) setDraft({ ...cur, pts: [cur.pts[0], hit.pt] });
-  };
-  const onDrawUp = (e: React.PointerEvent) => {
-    const start = drawStart.current;
-    drawStart.current = null;
-    const cur = draftRef.current;
-    if (!cur || !start) return;
-    const hit = toPoint(e);
-    // a real drag finishes the shape; a plain click waits for the second click
-    if (hit && Math.hypot(hit.x - start.x, hit.y - start.y) > 6) {
-      saveDrawings([...drawings, { ...cur, pts: [cur.pts[0], hit.pt] }]);
-      setDraft(null);
-      setTool(null);
-    }
-  };
+    dm?.setDrawingsVisible(!hidden);
+  }, [dm, hidden]);
+  // closing the toolbar drops the armed tool
+  useEffect(() => {
+    if (!drawOpen) dm?.setTool(null);
+  }, [dm, drawOpen]);
+  // the drawings' "visible on" intervals follow the chart's timeframe
+  useEffect(() => {
+    dm?.setInterval(interval);
+  }, [dm, interval]);
 
   /* ---- build indicator series when the list changes ---- */
   useEffect(() => {
@@ -428,8 +359,9 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
         dataRef.current = { candles: [], stats: new Map(), byTime: new Map() };
       };
     }
+    const scale = pairScale(coin);
     const load = (n: number, endTime?: number) =>
-      pair ? fetchPairKlines(symA, symB, interval, n, endTime) : fetchKlines(symA, interval, n, endTime).then((candles) => ({ candles, lastA: undefined, lastB: undefined }));
+      pair ? fetchPairKlines(symA, symB, interval, n, endTime, scale) : fetchKlines(symA, interval, n, endTime).then((candles) => ({ candles, lastA: undefined, lastB: undefined }));
 
     const limit = Math.min(1500, LOOKBACK[interval] + 700);
     load(limit)
@@ -439,7 +371,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
         if (pair && cs.length) {
           // ratios can be tiny (ETH/BTC ≈ 0.03) or large (BTC/ETH ≈ 36) → pick the precision from the value
           const px = cs[cs.length - 1].close;
-          const dp = px >= 1000 ? 1 : px >= 10 ? 3 : px >= 0.1 ? 4 : px >= 0.001 ? 6 : 9;
+          const dp = px >= 1000 ? 1 : px >= 10 ? 3 : px >= 0.1 ? 4 : px >= 0.001 ? 6 : Math.min(16, Math.ceil(-Math.log10(px)) + 3);
           s.candles.applyOptions({ priceFormat: { type: 'price', precision: dp, minMove: 1 / 10 ** dp } });
         }
         redrawAll();
@@ -479,19 +411,24 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
         const sym = meta.binance.toLowerCase();
         if (pair) {
           // two live candle streams → one ratio candle
-          setSource('ratio of Binance perps');
+          setSource(isBybitSymbol(symA) || isBybitSymbol(symB) ? 'ratio of perps' : 'ratio of Binance perps');
           let a = lastA;
           let b = lastB;
-          stopWs = reconnectingWs({
-            url: `${BINANCE_WS}?streams=${symA.toLowerCase()}@kline_${interval}/${symB.toLowerCase()}@kline_${interval}`,
-            onMessage: (m) => {
-              const k = m.data?.k;
-              if (!k || cancelled) return;
-              if (m.data.s === symA) a = wsKlineToCandle(k);
-              else b = wsKlineToCandle(k);
-              if (a && b && a.time === b.time) applyCandle(ratioCandle(a, b));
-            },
+          const join = () => {
+            if (!cancelled && a && b && a.time === b.time) applyCandle(ratioCandle(a, b, scale));
+          };
+          const stopA = streamKlines(symA, interval, (c) => {
+            a = c;
+            join();
           });
+          const stopB = streamKlines(symB, interval, (c) => {
+            b = c;
+            join();
+          });
+          stopWs = () => {
+            stopA();
+            stopB();
+          };
         } else if (interval === '1s' && uses1sTrades(meta.binance)) {
           // futures-only coin: build 1s candles from the perp trade stream
           setSource('Binance Perp · from trades');
@@ -504,15 +441,20 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
               applyCandle(tradeTo1s(arr[arr.length - 1], d));
             },
           });
-        } else {
-          setSource(isSpotInterval(interval) ? 'Binance Spot' : 'Binance Perp');
+        } else if (isSpotInterval(interval)) {
+          setSource('Binance Spot');
           stopWs = reconnectingWs({
-            url: `${isSpotInterval(interval) ? BINANCE_SPOT_WS : BINANCE_WS}?streams=${sym}@kline_${interval}`,
+            url: `${BINANCE_SPOT_WS}?streams=${sym}@kline_${interval}`,
             onMessage: (m) => {
               const k = m.data?.k;
               if (!k || cancelled) return;
               applyCandle(wsKlineToCandle(k));
             },
+          });
+        } else {
+          setSource(isBybitSymbol(meta.binance) ? 'Bybit Perp' : 'Binance Perp');
+          stopWs = streamKlines(meta.binance, interval, (c) => {
+            if (!cancelled) applyCandle(c);
           });
         }
       })
@@ -590,9 +532,19 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
             {c}
           </button>
         ))}
-        <button className={coinSearch ? 'on' : ''} onClick={() => setCoinSearch((v) => !v)} title="Chart any coin">
+        <button className={coinSearch ? 'on' : ''} onClick={() => setCoinSearch((v) => !v)} title="Chart any coin — or two at once: ETHSOL, PEPE FARTCOIN">
           ⌕
         </button>
+      </div>
+      <div className="seg">
+        <button className={`vs-btn ${vsSearch || pairParts(coin) ? 'on' : ''}`} onClick={() => setVsSearch((v) => !v)} title={`Compare: price ${plainName(basePart)} in any other coin (ratio chart)`}>
+          {pairParts(coin) ? `vs ${plainName(pairParts(coin)![1])}` : 'vs'}
+        </button>
+        {pairParts(coin) && (
+          <button onClick={() => setWinProps(win.id, { coin: basePart })} title={`Back to ${plainName(basePart)} in dollars`}>
+            $
+          </button>
+        )}
       </div>
       <div className="seg">
         {INTERVALS.map((i) => (
@@ -609,15 +561,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
         >
           ⤢
         </button>
-        <button
-          className={`draw-btn ${drawOpen ? 'on' : ''}`}
-          onClick={() => {
-            setDrawOpen((v) => !v);
-            setTool(null);
-            setDraft(null);
-          }}
-          title="Drawing tools — trend lines, horizontal lines, rectangles, Fibonacci, measure, notes"
-        >
+        <button className={`draw-btn ${drawOpen ? 'on' : ''}`} onClick={() => setDrawOpen(!drawOpen)} title="Drawing tools — TradingView-style toolbar on the left of the chart">
           ✎ Draw
         </button>
         <button className={`ind-btn ${searchOpen ? 'on' : ''}`} onClick={() => setSearchOpen((v) => !v)} title="Add indicators — EMA, SMA, RSI, Bollinger, VWAP, MACD">
@@ -648,39 +592,17 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
     >
       <div className={`chart-wrap ${drawOpen ? 'drawing-open' : ''}`}>
         <div ref={el} className="chart-el" />
-        {tool && <div className={`draw-layer ${tool === 'erase' ? 'erase' : ''}`} onPointerDown={onDrawDown} onPointerMove={onDrawMove} onPointerUp={onDrawUp} />}
-        {drawOpen && (
-          <div className="draw-bar" onPointerDown={(e) => e.stopPropagation()}>
-            <button className={!tool ? 'on' : ''} title="Cursor — move the chart (Esc)" onClick={() => (setTool(null), setDraft(null))}>
-              ⌖
-            </button>
-            {TOOLS.map((t) => (
-              <button key={t.id} className={tool === t.id ? 'on' : ''} title={`${t.name}${t.clicks === 2 ? ' — drag, or click two points' : ' — click on the chart'}`} onClick={() => (setTool(tool === t.id ? null : t.id), setDraft(null))}>
-                {t.icon}
-              </button>
-            ))}
-            <span className="draw-sep" />
-            <label className="draw-color" title="Colour for new drawings" style={{ background: drawColor }}>
-              <input
-                type="color"
-                value={drawColor}
-                onChange={(e) => {
-                  setDrawColor(e.target.value);
-                  localStorage.setItem('term.drawcolor', e.target.value);
-                }}
-              />
-            </label>
-            <button className={tool === 'erase' ? 'on' : ''} title="Eraser — click a drawing to delete it" onClick={() => (setTool(tool === 'erase' ? null : 'erase'), setDraft(null))}>
-              ⌫
-            </button>
-            <button className={hidden ? 'on' : ''} title={hidden ? 'Show drawings' : 'Hide drawings'} onClick={() => setWinProps(win.id, { drawHidden: !hidden })}>
-              {hidden ? '◌' : '◉'}
-            </button>
-            <button title={`Delete all ${coin} drawings (Ctrl+Z brings them back)`} disabled={!mine.length} onClick={() => saveDrawings(drawings.filter((d) => d.coin !== coin))}>
-              🗑
-            </button>
-          </div>
+        {dm && drawOpen && (
+          <DrawToolbar
+            dm={dm}
+            hidden={hidden}
+            onHidden={(h) => setWinProps(win.id, { drawHidden: h })}
+            onClearAll={() => {
+              dm.clear();
+            }}
+          />
         )}
+        {dm && <DrawStyleBar dm={dm} />}
         {lg && (
           <div className="chart-legend">
             <div className="lg-row">
@@ -752,13 +674,26 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
         {coinSearch && (
           <CoinSearch
             className="chart-coin-pop"
-            placeholder="Chart any coin — DOGE, PEPE, HYPE…"
+            placeholder="Any coin, or two: ETHSOL · PEPE FARTCOIN · BONK/PEPE"
+            allowPairs
             active={[coin]}
             onPick={(c) => {
               setWinProps(win.id, { coin: c });
               setCoinSearch(false);
             }}
             onClose={() => setCoinSearch(false)}
+          />
+        )}
+        {vsSearch && (
+          <CoinSearch
+            className="chart-coin-pop"
+            placeholder={`Price ${plainName(basePart)} in… BTC, ETH, SOL, PEPE`}
+            active={pairParts(coin) ? [pairParts(coin)![1]] : []}
+            onPick={(c) => {
+              if (c !== basePart && !isPair(c)) setWinProps(win.id, { coin: `${plainName(basePart)}/${plainName(c)}` });
+              setVsSearch(false);
+            }}
+            onClose={() => setVsSearch(false)}
           />
         )}
         {colorFor && specs.some((x) => x.id === colorFor) && (

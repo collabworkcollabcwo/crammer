@@ -1,12 +1,12 @@
 import { CandlestickSeries, ColorType, createChart, CrosshairMode, HistogramSeries, LineSeries, LineStyle, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts';
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { BINANCE_SPOT_WS, BINANCE_WS, fetchKlines, fetchPairKlines, ratioCandle, tradeTo1s, uses1sTrades, wsKlineToCandle, type Candle } from '../lib/binance';
+import { BINANCE_SPOT_WS, BINANCE_WS, fetchKlines, fetchPairKlines, ratioCandle, streamKlines, tradeTo1s, uses1sTrades, wsKlineToCandle, type Candle } from '../lib/binance';
 import { fmtPct, fmtPrice, fmtTime, fmtUsd } from '../lib/format';
 import { computeIndicator, DEFAULT_INDICATORS, IND_DEFS, indLabel, knownSpecs, makeSpec, searchIndicators, type IndSpec, type IndType } from '../lib/indicators';
 import { market, setOiExtra, useTicker } from '../lib/market';
 import { marketCap, useSupply } from '../lib/mcap';
 import { useStore } from '../lib/store';
-import { INTERVAL_LABEL, INTERVALS, isSpotInterval, meta, pairParts, useMyCoins, type Coin, type Interval } from '../lib/symbols';
+import { INTERVAL_LABEL, INTERVALS, isSpotInterval, meta, pairParts, useMyCoins, type Coin, type Interval, isBybitSymbol, pairScale } from '../lib/symbols';
 import { alpha, BG, BORDER, DOWN, GRID, MONO, MUTED, toChartTime, UP } from '../lib/theme';
 import { LOOKBACK, VERDICT_INFO, verdictText, verdictTone, volumeStats, type VolStat } from '../lib/volume';
 import { reconnectingWs } from '../lib/ws';
@@ -233,8 +233,9 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
         dataRef.current = { candles: [], stats: new Map(), byTime: new Map() };
       };
     }
+    const scale = pairScale(coin);
     const load = (n: number, endTime?: number) =>
-      pair ? fetchPairKlines(symA, symB, interval, n, endTime) : fetchKlines(symA, interval, n, endTime).then((candles) => ({ candles, lastA: undefined, lastB: undefined }));
+      pair ? fetchPairKlines(symA, symB, interval, n, endTime, scale) : fetchKlines(symA, interval, n, endTime).then((candles) => ({ candles, lastA: undefined, lastB: undefined }));
 
     const limit = Math.min(1500, LOOKBACK[interval] + 700);
     load(limit)
@@ -243,7 +244,7 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
         dataRef.current.candles = cs;
         // precision from the coin, or from the value for pairs and coins without one (ETH/BTC ≈ 0.03, PEPE ≈ 0.00001)
         const px = cs[cs.length - 1]?.close ?? 1;
-        const dp = (!pair && m.priceDecimals) || (px >= 1000 ? 1 : px >= 10 ? 3 : px >= 0.1 ? 4 : px >= 0.001 ? 6 : 9);
+        const dp = (!pair && m.priceDecimals) || (px >= 1000 ? 1 : px >= 10 ? 3 : px >= 0.1 ? 4 : px >= 0.001 ? 6 : Math.min(16, Math.ceil(-Math.log10(px)) + 3));
         s.candles.applyOptions({ priceFormat: { type: 'price', precision: dp, minMove: 1 / 10 ** dp } });
         redrawAll();
         // dragging the price axis switches auto-scale off — without this, a new coin
@@ -280,19 +281,24 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
         const sym = m.binance.toLowerCase();
         if (pair) {
           // two live candle streams → one ratio candle
-          setSource('ratio of Binance perps');
+          setSource(isBybitSymbol(symA) || isBybitSymbol(symB) ? 'ratio of perps' : 'ratio of Binance perps');
           let a = lastA;
           let b = lastB;
-          stopWs = reconnectingWs({
-            url: `${BINANCE_WS}?streams=${symA.toLowerCase()}@kline_${interval}/${symB.toLowerCase()}@kline_${interval}`,
-            onMessage: (msg) => {
-              const k = msg.data?.k;
-              if (!k || cancelled) return;
-              if (msg.data.s === symA) a = wsKlineToCandle(k);
-              else b = wsKlineToCandle(k);
-              if (a && b && a.time === b.time) applyCandle(ratioCandle(a, b));
-            },
+          const join = () => {
+            if (!cancelled && a && b && a.time === b.time) applyCandle(ratioCandle(a, b, scale));
+          };
+          const stopA = streamKlines(symA, interval, (c) => {
+            a = c;
+            join();
           });
+          const stopB = streamKlines(symB, interval, (c) => {
+            b = c;
+            join();
+          });
+          stopWs = () => {
+            stopA();
+            stopB();
+          };
         } else if (interval === '1s' && uses1sTrades(m.binance)) {
           // futures-only coin: build 1s candles from the perp trade stream
           setSource('Binance Perp · from trades');
@@ -305,19 +311,24 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
               applyCandle(tradeTo1s(arr[arr.length - 1], d));
             },
           });
-        } else {
-          setSource(isSpotInterval(interval) ? 'Binance Spot' : 'Binance Perp');
+        } else if (isSpotInterval(interval)) {
+          setSource('Binance Spot');
           stopWs = reconnectingWs({
-            url: `${isSpotInterval(interval) ? BINANCE_SPOT_WS : BINANCE_WS}?streams=${sym}@kline_${interval}`,
+            url: `${BINANCE_SPOT_WS}?streams=${sym}@kline_${interval}`,
             onMessage: (msg) => {
               const k = msg.data?.k;
               if (!k || cancelled) return;
               applyCandle(wsKlineToCandle(k));
             },
           });
+        } else {
+          setSource(isBybitSymbol(m.binance) ? 'Bybit Perp' : 'Binance Perp');
+          stopWs = streamKlines(m.binance, interval, (c) => {
+            if (!cancelled) applyCandle(c);
+          });
         }
       })
-      .catch(() => !cancelled && setError(`Couldn't load ${coin} — check your connection`));
+      .catch((e) => !cancelled && setError(/aren’t available/.test(String(e?.message)) ? String(e.message) : `Couldn't load ${coin} — check your connection`));
 
     // scroll-back: load older candles when the user reaches the left edge
     const onRange = (r: { from: number; to: number } | null) => {

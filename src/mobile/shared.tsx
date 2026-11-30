@@ -4,7 +4,7 @@ import { arrow, fmtPct, fmtPrice, fmtUsd } from '../lib/format';
 import { market } from '../lib/market';
 import { marketCap, useSupply } from '../lib/mcap';
 import { useStore } from '../lib/store';
-import { addMyCoin, meta, removeMyCoin, useAllCoins, useMyCoins, type Coin } from '../lib/symbols';
+import { plainName, addMyCoin, meta, removeMyCoin, useAllCoins, useMyCoins, type Coin } from '../lib/symbols';
 
 /** A tiny buzz on taps, where the phone supports it. */
 export function tap() {
@@ -80,7 +80,7 @@ export function CoinSheet({ onPick, onClose }: { onPick: (c: Coin) => void; onCl
   const results = useMemo(() => {
     const query = q.trim().toUpperCase();
     const vol = (c: Coin) => tickers[c]?.quoteVol24 ?? 0;
-    const rank = (c: Coin) => (c === query ? 3 : c.startsWith(query) || c.replace(/^1000/, '').startsWith(query) ? 2 : 1);
+    const rank = (c: Coin) => (c === query ? 3 : c.startsWith(query) || plainName(c).startsWith(query) ? 2 : 1);
     return all
       .filter((c) => !query || c.includes(query) || meta(c).name.toUpperCase().includes(query))
       .sort((a, b) => rank(b) - rank(a) || vol(b) - vol(a))

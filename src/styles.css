@@ -1880,7 +1880,7 @@ span.pin.on {
   cursor: pointer;
 }
 
-/* ---------- drawing tools ---------- */
+/* ---------- drawing toolbar (TradingView-style; drawing by lightweight-charts-drawing) ---------- */
 .seg button.draw-btn {
   color: var(--accent);
   font-weight: 700;
@@ -1889,83 +1889,230 @@ span.pin.on {
   background: var(--accent);
   color: #000;
 }
-.draw-bar {
+.chart-wrap.drawing-open .chart-el {
+  left: 40px;
+}
+.chart-wrap.drawing-open .chart-legend {
+  left: 48px;
+}
+.dt-bar {
   position: absolute;
   top: 0;
   left: 0;
   bottom: 0;
   z-index: 6;
-  width: 34px;
+  width: 40px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
+  gap: 1px;
   padding: 4px 0;
   background: var(--panel-2);
   border-right: 1px solid var(--line);
-  overflow-y: auto;
 }
-.draw-bar button {
-  width: 28px;
-  height: 26px;
+.dt-group {
+  position: relative;
+  display: flex;
+}
+.dt-btn {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 30px;
   flex-shrink: 0;
   background: transparent;
   border: 0;
-  border-radius: 3px;
-  color: var(--text);
-  font: 700 12px var(--mono);
+  border-radius: 4px;
+  color: #b2b5be;
   cursor: pointer;
 }
-.draw-bar button:hover:not(:disabled) {
-  background: var(--line-2);
+.dt-btn:hover {
+  background: #1f252e;
   color: var(--bright);
 }
-.draw-bar button.on {
-  background: #2a1d08;
+.dt-btn.on {
   color: var(--accent);
-  box-shadow: inset 0 0 0 1px var(--accent);
+  background: #2a1d08;
 }
-.draw-bar button:disabled {
-  opacity: 0.3;
-  cursor: default;
-}
-.draw-sep {
-  width: 18px;
-  height: 1px;
-  margin: 3px 0;
-  background: var(--line-2);
-}
-.draw-color {
-  position: relative;
-  width: 18px;
-  height: 18px;
-  margin: 3px 0;
-  border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, 0.3);
+.dt-more {
+  position: absolute;
+  right: -5px;
+  top: 0;
+  bottom: 0;
+  width: 10px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: #5d6470;
+  font-size: 11px;
   cursor: pointer;
+  opacity: 0;
+}
+.dt-group:hover .dt-more,
+.dt-more.open {
+  opacity: 1;
+}
+.dt-more:hover,
+.dt-more.open {
+  color: var(--accent);
+}
+.dt-badge {
+  position: absolute;
+  right: 2px;
+  bottom: 1px;
+  font: 700 8px var(--mono);
+  font-style: normal;
+}
+.dt-sep {
+  width: 22px;
+  height: 1px;
+  margin: 4px 0;
+  background: var(--line-2);
   flex-shrink: 0;
 }
-.draw-color input {
+.dt-fly {
+  position: absolute;
+  left: 38px;
+  top: -4px;
+  z-index: 20;
+  min-width: 220px;
+  max-height: 70vh;
+  overflow-y: auto;
+  padding: 4px 0;
+  background: #131820;
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.7);
+}
+.dt-fly-head {
+  padding: 5px 12px 4px;
+  color: var(--muted);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.dt-fly-item {
+  display: block;
+  width: 100%;
+  padding: 6px 12px;
+  background: transparent;
+  border: 0;
+  color: var(--text);
+  font: 12px/1.2 -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  text-align: left;
+  cursor: pointer;
+}
+.dt-fly-item:hover {
+  background: #1f252e;
+  color: var(--bright);
+}
+.dt-fly-item.on {
+  color: var(--accent);
+  background: #2a1d08;
+}
+.dt-fly-item.last:not(.on)::after {
+  content: '•';
+  float: right;
+  color: var(--accent);
+}
+/* style bar of the selected drawing */
+.dt-style {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 7;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  background: #131820;
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+}
+.dt-sw {
+  position: relative;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 3px;
+  cursor: pointer;
+}
+.dt-sw.on {
+  outline: 2px solid var(--bright);
+  outline-offset: 1px;
+}
+.dt-sw-any {
+  background: conic-gradient(red, yellow, lime, cyan, blue, magenta, red);
+  overflow: hidden;
+}
+.dt-sw-any input {
   position: absolute;
   inset: 0;
   opacity: 0;
   cursor: pointer;
 }
-.chart-wrap.drawing-open .chart-el {
-  left: 34px;
+.dt-vsep {
+  width: 1px;
+  height: 18px;
+  margin: 0 3px;
+  background: var(--line-2);
 }
-.chart-wrap.drawing-open .chart-legend {
-  left: 42px;
+.dt-w,
+.dt-ls,
+.dt-txt {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 3px;
+  color: var(--text);
+  cursor: pointer;
 }
-.draw-layer {
-  position: absolute;
-  inset: 0;
-  z-index: 4;
-  cursor: crosshair;
+.dt-w:hover,
+.dt-ls:hover,
+.dt-txt:hover {
+  background: #1f252e;
 }
-.chart-wrap.drawing-open .draw-layer {
-  left: 34px;
+.dt-w.on,
+.dt-ls.on,
+.dt-txt.on {
+  background: #2a1d08;
+  color: var(--accent);
 }
-.draw-layer.erase {
-  cursor: not-allowed;
+.dt-w i {
+  display: block;
+  width: 14px;
+  background: currentColor;
+  border-radius: 1px;
+}
+.dt-ls i {
+  display: block;
+  width: 16px;
+  border-top: 2px solid currentColor;
+}
+.dt-ls i.dashed {
+  border-top-style: dashed;
+}
+.dt-ls i.dotted {
+  border-top-style: dotted;
+}
+.dt-txt.danger:hover {
+  background: var(--down);
+  color: #fff;
+}
+
+.seg button.vs-btn {
+  font-weight: 700;
+  color: var(--accent);
+}
+.seg button.vs-btn.on {
+  background: #2a1d08;
 }

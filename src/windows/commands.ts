@@ -1,6 +1,6 @@
 import { fmtPct, fmtPrice } from '../lib/format';
 import { market } from '../lib/market';
-import { coinsStore, getMyCoins, INTERVAL_LABEL, isCoin, isPair, meta, pairParts, parseInterval, type Coin, type Interval } from '../lib/symbols';
+import { coinsStore, getMyCoins, INTERVAL_LABEL, isCoin, isPair, meta, pairParts, parseInterval, type Coin, type Interval, resolveCoin, plainName, pairScale } from '../lib/symbols';
 import { DEFAULT_INDICATORS, indLabel, knownSpecs, looksLikeIndicator, makeSpec, searchIndicators } from '../lib/indicators';
 import { activeChart, closeAll, closeWindow, focusedWindow, openWindow, resetLayout, setWinProps, showChart, tileWindows, workspace, type WinKind } from './workspace';
 
@@ -54,7 +54,7 @@ export function parse(input: string): Parsed {
       if (!c) out.unknown.push(raw);
       else if (!out.coin) out.coin = c;
       // a second coin makes a pair: "ETH BTC" → ETH/BTC
-      else if (!isPair(out.coin) && !isPair(c) && c !== out.coin) out.coin = `${out.coin}/${c}`;
+      else if (!isPair(out.coin) && !isPair(c) && c !== out.coin) out.coin = `${plainName(out.coin)}/${plainName(c)}`;
       else out.unknown.push(raw);
     }
   }
@@ -62,17 +62,22 @@ export function parse(input: string): Parsed {
 }
 
 /** "DOGE", "DOGEUSDT", "ETH/BTC", "ETH-BTC", "ETHBTC" → a coin or a pair; null if it's neither. */
-function toCoinOrPair(raw: string): Coin | null {
-  if (isCoin(raw)) return raw;
-  if (raw.endsWith('USDT') && isCoin(raw.slice(0, -4))) return raw.slice(0, -4);
+export function toCoinOrPair(raw: string): Coin | null {
+  const one = resolveCoin(raw) ?? (raw.endsWith('USDT') ? resolveCoin(raw.slice(0, -4)) : null);
+  if (one) return one;
+  // pairs are written with plain names (FARTCOIN/PEPE) and priced per real coin
+  const pair = (a: string, b: string) => {
+    const ra = resolveCoin(a);
+    const rb = resolveCoin(b);
+    return ra && rb && ra !== rb ? `${plainName(ra)}/${plainName(rb)}` : null;
+  };
   const parts = raw.split(/[/\-:]/);
-  if (parts.length === 2 && isCoin(parts[0]) && isCoin(parts[1]) && parts[0] !== parts[1]) return `${parts[0]}/${parts[1]}`;
+  if (parts.length === 2) return pair(parts[0], parts[1]);
   if (parts.length === 1) {
-    // glued together: ETHBTC → ETH + BTC (try every split point)
+    // glued together: ETHBTC → ETH + BTC, FARTCOINPEPE → FARTCOIN + PEPE (try every split point)
     for (let i = 1; i < raw.length; i++) {
-      const a = raw.slice(0, i);
-      const b = raw.slice(i);
-      if (a !== b && isCoin(a) && isCoin(b)) return `${a}/${b}`;
+      const p = pair(raw.slice(0, i), raw.slice(i));
+      if (p) return p;
     }
   }
   return null;
@@ -191,35 +196,40 @@ export function suggest(input: string): Suggestion[] {
     const [a, b] = pairParts(parsed.coin)!;
     const ta = tickers[a];
     const tb = tickers[b];
-    const px = ta && tb ? ` · ${fmtPrice(parsed.coin, ta.last / tb.last)}` : '';
-    scored.push([99, { cmd: parsed.coin, desc: `${meta(a).name} priced in ${b}${px} · ratio chart` }]);
-    scored.push([98, { cmd: `${parsed.coin} 4H`, desc: `${a}/${b} ratio chart, 4 hour` }]);
-    scored.push([97, { cmd: `${parsed.coin} NEW`, desc: `${a}/${b} in a new chart window` }]);
+    const px = ta && tb ? ` · ${fmtPrice(parsed.coin, (ta.last / tb.last) * pairScale(parsed.coin))}` : '';
+    scored.push([99, { cmd: parsed.coin, desc: `${meta(parsed.coin).name}${px} · ratio chart` }]);
+    scored.push([98, { cmd: `${parsed.coin} 4H`, desc: `${parsed.coin} ratio chart, 4 hour` }]);
+    scored.push([97, { cmd: `${parsed.coin} NEW`, desc: `${parsed.coin} in a new chart window` }]);
   }
 
   // every coin, as you type: exact match first, then prefix matches by volume
   if (first && toks.length === 1) {
-    const exact = isCoin(first) ? [first] : [];
-    const prefix = all.filter((c) => c !== first && (c.startsWith(first) || c.replace(/^1000/, '').startsWith(first))).sort((x, y) => vol(y) - vol(x));
+    const exactCoin = resolveCoin(first);
+    const exact = exactCoin ? [exactCoin] : [];
+    const prefix = all.filter((c) => c !== exactCoin && (c.startsWith(first) || plainName(c).startsWith(first))).sort((x, y) => vol(y) - vol(x));
     const byName = first.length >= 3 ? all.filter((c) => !c.startsWith(first) && meta(c).name.toUpperCase().includes(first)).sort((x, y) => vol(y) - vol(x)) : [];
     [...exact, ...prefix, ...byName].slice(0, 7).forEach((c, i) => {
       scored.push([(i === 0 && exact.length ? 96 : 78) - i, { cmd: c, desc: `${meta(c).name}${quote(c)}` }]);
     });
     // an exact coin also offers its pairs against the majors
     if (exact.length) {
-      ['BTC', 'ETH', 'SOL'].filter((m) => m !== first && tickers[m] && tickers[first]).forEach((m, i) => {
-        scored.push([70 - i, { cmd: `${first}/${m}`, desc: `${first} priced in ${m} · ${fmtPrice(`${first}/${m}`, tickers[first]!.last / tickers[m]!.last)} · ratio chart` }]);
+      const ec = exactCoin!;
+      const pn = plainName(ec);
+      ['BTC', 'ETH', 'SOL'].filter((m) => m !== ec && tickers[m] && tickers[ec]).forEach((m, i) => {
+        const pc = `${pn}/${m}`;
+        scored.push([70 - i, { cmd: pc, desc: `${pn} priced in ${m} · ${fmtPrice(pc, (tickers[ec]!.last / tickers[m]!.last) * pairScale(pc))} · ratio chart` }]);
       });
-      scored.push([66, { cmd: `${first} NEW`, desc: `${meta(first).name} in a new chart window` }]);
+      scored.push([66, { cmd: `${ec} NEW`, desc: `${meta(ec).name} in a new chart window` }]);
     }
   }
   // "ETH B…" → complete the second coin into a pair
   if (toks.length === 2 && isCoin(first) && !isCoin(toks[1]) && !FN_BY_NAME.has(toks[1]) && !parseInterval(toks[1])) {
+    const a = plainName(resolveCoin(first)!);
     all
-      .filter((c) => c !== first && c.startsWith(toks[1]))
+      .filter((c) => c !== resolveCoin(first) && (c.startsWith(toks[1]) || plainName(c).startsWith(toks[1])))
       .sort((x, y) => vol(y) - vol(x))
       .slice(0, 5)
-      .forEach((c, i) => scored.push([90 - i, { cmd: `${first}/${c}`, desc: `${first} priced in ${c} · ratio chart` }]));
+      .forEach((c, i) => scored.push([90 - i, { cmd: `${a}/${plainName(c)}`, desc: `${a} priced in ${plainName(c)} · ratio chart` }]));
   }
   for (const s of candidates()) {
     const c = s.cmd.toUpperCase();

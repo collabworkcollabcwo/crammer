@@ -1,5 +1,4 @@
 import { createStore } from '../lib/store';
-import type { Drawing } from '../lib/drawings';
 import type { IndSpec } from '../lib/indicators';
 import type { Coin, Interval } from '../lib/symbols';
 
@@ -13,8 +12,8 @@ export interface WinProps {
   indicators?: IndSpec[];
   /** bumped by "reset this window" so a chart re-centres even when nothing else changed */
   resetKey?: number;
-  /** chart drawings (each belongs to a coin) */
-  drawings?: Drawing[];
+  /** chart drawings per coin, as saved by the drawing library (JSON) */
+  drawings?: Record<string, string>;
   /** drawings hidden on this chart */
   drawHidden?: boolean;
 }
