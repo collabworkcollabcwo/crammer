@@ -1937,15 +1937,16 @@ span.pin.on {
 }
 .dt-more {
   position: absolute;
-  right: -5px;
+  right: -4px;
   top: 0;
   bottom: 0;
-  width: 10px;
+  width: 9px;
   padding: 0;
+  display: grid;
+  place-items: center;
   background: transparent;
   border: 0;
   color: #5d6470;
-  font-size: 11px;
   cursor: pointer;
   opacity: 0;
 }
@@ -1994,9 +1995,11 @@ span.pin.on {
   text-transform: uppercase;
 }
 .dt-fly-item {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 10px;
   width: 100%;
-  padding: 6px 12px;
+  padding: 5px 12px;
   background: transparent;
   border: 0;
   color: var(--text);
@@ -2012,10 +2015,57 @@ span.pin.on {
   color: var(--accent);
   background: #2a1d08;
 }
-.dt-fly-item.last:not(.on)::after {
-  content: '•';
-  float: right;
+.dt-fly-item span {
+  flex: 1;
+}
+.dt-fly-item svg {
+  flex-shrink: 0;
+  color: #b2b5be;
+}
+.dt-fly-item.on svg {
   color: var(--accent);
+}
+.dt-fly-last {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+/* hover names */
+.dt-tip {
+  position: absolute;
+  z-index: 30;
+  padding: 5px 9px;
+  background: #e1e3ea;
+  color: #131722;
+  border-radius: 4px;
+  font: 500 11.5px/1.2 -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+}
+.dt-tip.right {
+  transform: translateY(-50%);
+}
+.dt-tip.right::before {
+  content: '';
+  position: absolute;
+  left: -4px;
+  top: 50%;
+  margin-top: -4px;
+  border: 4px solid transparent;
+  border-left: 0;
+  border-right-color: #e1e3ea;
+}
+.dt-tip.below {
+  transform: translateX(-50%);
+}
+.dt-style-name {
+  padding: 0 6px 0 2px;
+  color: var(--bright);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
 }
 /* style bar of the selected drawing */
 .dt-style {

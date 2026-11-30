@@ -97,6 +97,8 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
   /** the JSON the manager holds right now (to tell our own saves from undo / paste / another coin) */
   const heldJson = useRef<string | null>(null);
   const importing = useRef(false);
+  /** recolours a measure by direction (set up with the manager) */
+  const tintRef = useRef<(d: never) => void>(() => {});
   const lastLegend = useRef<Legend | null>(null);
 
   const ticker = useTicker(coin);
@@ -155,6 +157,22 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
         return barsCache.bars;
       },
     });
+    // measuring: blue when price went up, red when it went down (like TradingView); a colour the user picked stays
+    const MEASURE_UP = '#2962ff';
+    const MEASURE_DOWN = '#f23645';
+    const tintMeasure = (d: { kind: string; points: { price: number }[]; style: Record<string, unknown> }) => {
+      if (d.kind !== 'date-and-price-range' && d.kind !== 'price-range') return;
+      const [p0, p1] = d.points;
+      if (!p0 || !p1) return;
+      const cur = String(d.style.color ?? '').toLowerCase();
+      if (cur !== MEASURE_UP && cur !== MEASURE_DOWN) return;
+      const want = p1.price < p0.price ? MEASURE_DOWN : MEASURE_UP;
+      if (cur === want && String(d.style.labelBackgroundColor ?? '').toLowerCase() === want) return;
+      manager.update({ ...d, style: { ...d.style, color: want, backgroundColor: want, customTextColor: want, labelBackgroundColor: want } } as unknown as Parameters<typeof manager.update>[0]);
+    };
+    tintRef.current = tintMeasure as (d: never) => void;
+    manager.on('add', (d) => tintMeasure(d as never));
+    manager.on('update', (d) => tintMeasure(d as never));
     // text tools: ask for the text where it was placed
     manager.on('textEdit', (d) => {
       const text = window.prompt('Text', (d as { text?: string }).text ?? '');
@@ -266,6 +284,8 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
     dm.importJSON(drawingsJson);
     importing.current = false;
     heldJson.current = drawingsJson;
+    // measures saved before they were coloured by direction
+    dm.drawings().forEach((d) => tintRef.current(d as never));
   }, [dm, drawingsJson]);
   useEffect(() => {
     dm?.setDrawingsVisible(!hidden);
