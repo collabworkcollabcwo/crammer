@@ -30,13 +30,14 @@ export const IND_DEFS: Record<IndType, IndDef> = {
   wma: { name: 'WMA', full: 'Weighted moving average', keywords: ['wma', 'weighted moving average', 'weighted'], defaultPeriod: 20, presets: [20, 50], pane: false, hasPeriod: true },
   bb: { name: 'BB', full: 'Bollinger Bands (2σ)', keywords: ['bb', 'bollinger', 'bollinger bands', 'bands'], defaultPeriod: 20, presets: [20], pane: false, hasPeriod: true },
   vwap: { name: 'VWAP', full: 'Volume weighted average price (daily)', keywords: ['vwap', 'volume weighted average price', 'volume weighted'], defaultPeriod: 0, presets: [0], pane: false, hasPeriod: false },
-  rsi: { name: 'RSI', full: 'Relative strength index', keywords: ['rsi', 'relative strength index', 'relative strength'], defaultPeriod: 14, presets: [14, 7, 21], pane: true, hasPeriod: true },
+  // RSI is offered as one thing, "RSI": the standard 14-period setting that everyone means by the name
+  rsi: { name: 'RSI', full: 'Relative strength index (standard)', keywords: ['rsi', 'relative strength index', 'relative strength'], defaultPeriod: 14, presets: [14], pane: true, hasPeriod: false },
   macd: { name: 'MACD', full: 'MACD (12, 26, 9)', keywords: ['macd', 'moving average convergence divergence'], defaultPeriod: 12, presets: [12], pane: true, hasPeriod: false },
 };
 
 export const IND_ORDER: IndType[] = ['ema', 'sma', 'rsi', 'bb', 'vwap', 'macd', 'wma'];
 
-const PALETTE = ['#4ea1ff', '#c792ea', '#e5c07b', '#56d4dd', '#ff7ab6', '#a3e635', '#f97316', '#94a3b8'];
+export const PALETTE = ['#4ea1ff', '#c792ea', '#e5c07b', '#56d4dd', '#ff7ab6', '#a3e635', '#f97316', '#94a3b8'];
 
 export function indLabel(s: Pick<IndSpec, 'type' | 'period'>) {
   const d = IND_DEFS[s.type];

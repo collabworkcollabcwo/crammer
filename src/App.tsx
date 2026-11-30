@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { CoinSearch } from './components/CoinSearch';
 import { CommandBar } from './components/CommandBar';
+import { ContextMenu, openMenu, Toast } from './components/ContextMenu';
 import { ensureChanges } from './lib/changes';
 import { arrow, dirClass, fmtPct, fmtPrice, fmtUsd } from './lib/format';
 import { useNow } from './lib/hooks';
@@ -10,6 +11,8 @@ import { useStore } from './lib/store';
 import { addMyCoin, removeMyCoin, useMyCoins, type Coin } from './lib/symbols';
 import { ChartWindow } from './windows/ChartWindow';
 import { execute } from './windows/commands';
+import { buildMenu, doRedo, doUndo, handleShortcut } from './windows/menu';
+import { history } from './windows/workspace';
 import { HeatmapWindow } from './windows/HeatmapWindow';
 import { HelpWindow } from './windows/HelpWindow';
 import { HyperliquidWindow } from './windows/HyperliquidWindow';
@@ -45,7 +48,7 @@ function TickerStrip() {
         const d = dirClass(t?.chgPct);
         const mc = marketCap(supply, coin, t?.last);
         return (
-          <div key={coin} className={`strip-item bg-${d} ${compact ? 'compact' : ''}`} onClick={(e) => showChart(coin, undefined, e.shiftKey)} title={`Show ${coin} on the chart (shift-click: new window)`}>
+          <div key={coin} data-coin={coin} className={`strip-item bg-${d} ${compact ? 'compact' : ''}`} onClick={(e) => showChart(coin, undefined, e.shiftKey)} title={`Show ${coin} on the chart (shift-click: new window)`}>
             <span className="strip-coin">{coin}</span>
             <span key={t?.ts} className={`strip-px ${t?.tick === 1 ? 'tick-up' : t?.tick === -1 ? 'tick-down' : ''}`}>
               {fmtPrice(coin, t?.last)}
@@ -105,6 +108,22 @@ const LAUNCH: { label: string; cmd: string; title: string }[] = [
   { label: '?', cmd: 'HELP', title: 'Help' },
 ];
 
+/** Always-visible undo / redo for window changes (closing, moving, resizing, retargeting…). */
+function UndoRedo() {
+  const h = useStore(history, (s) => s);
+  const mac = /Mac/.test(navigator.platform);
+  return (
+    <div className="undo-btns">
+      <button disabled={!h.undo} onClick={doUndo} title={`Undo the last window change — brings back a closed window (${mac ? '⌘Z' : 'Ctrl+Z'})`}>
+        ↶
+      </button>
+      <button disabled={!h.redo} onClick={doRedo} title={`Redo (${mac ? '⇧⌘Z' : 'Ctrl+Y'})`}>
+        ↷
+      </button>
+    </div>
+  );
+}
+
 function TopBar() {
   const now = useNow(1000);
   const conn = useStore(market, (s) => s.conn);
@@ -120,6 +139,7 @@ function TopBar() {
       <div className="top-liq" title="All liquidations, last hour (BTC+ETH+SOL)">
         <span className="muted">LIQ 1H</span> <span className="down">L {fmtUsd(h1.long)}</span> <span className="up">S {fmtUsd(h1.short)}</span>
       </div>
+      <UndoRedo />
       <nav className="launch">
         {LAUNCH.map((b) => (
           <button key={b.cmd} onClick={() => execute(b.cmd)} title={`${b.title}  —  ${b.cmd}`}>
@@ -162,6 +182,26 @@ function Workspace() {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+  // undo / redo / copy / cut / paste / duplicate, and the right-click menu
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => handleShortcut(e) && e.preventDefault();
+    const onMenu = (e: MouseEvent) => {
+      const t = e.target as HTMLElement;
+      if (t.closest('input, textarea, .ctx')) return; // text fields keep the browser's own menu
+      const coinEl = t.closest<HTMLElement>('[data-coin]');
+      const winEl = t.closest<HTMLElement>('[data-win]');
+      if (!coinEl && !winEl && !t.closest('.ws')) return;
+      e.preventDefault();
+      const r = ref.current!.getBoundingClientRect();
+      openMenu(e.clientX, e.clientY, buildMenu(coinEl?.dataset.coin, winEl?.dataset.win, { x: Math.round(e.clientX - r.left), y: Math.round(e.clientY - r.top) }));
+    };
+    window.addEventListener('keydown', onKey);
+    document.addEventListener('contextmenu', onMenu);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.removeEventListener('contextmenu', onMenu);
+    };
+  }, []);
   return (
     <main className="ws" ref={ref}>
       {wins.length === 0 && (
@@ -187,6 +227,8 @@ export default function App() {
       <TopBar />
       <CommandBar />
       <Workspace />
+      <ContextMenu />
+      <Toast />
     </div>
   );
 }

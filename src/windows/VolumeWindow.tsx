@@ -109,7 +109,7 @@ function VolCard({ coin, tf, stats, avgDaily }: { coin: Coin; tf: Interval; stat
   return (
     <div className="vb-card">
       <div className="vb-head">
-        <b className="clickable" onClick={(e) => showChart(coin, undefined, e.shiftKey)} title="Show on the chart (shift-click: new window)">
+        <b className="clickable" data-coin={coin} onClick={(e) => showChart(coin, undefined, e.shiftKey)} title="Show on the chart (shift-click: new window)">
           {coin}
         </b>
         <span className={t && t.chgPct >= 0 ? 'up' : 'down'}>{fmtPrice(coin, t?.last)}</span>

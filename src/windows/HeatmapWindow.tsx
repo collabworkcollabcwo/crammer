@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CHANGE_CAP, CHANGE_TF_LABEL, CHANGE_TFS, changePct, ensureChanges, keepVolumesFresh, useChangesProgress, volumeOver, type ChangeTf } from '../lib/changes';
-import { EMA_COINS, EMA_TF_LABEL, EMA_TFS, emaCoins, emaGap, useEmaProgress, watchEma, type EmaTf } from '../lib/emaScan';
+import { EMA_COINS, EMA_TF_LABEL, EMA_TFS, emaCoins, emaGap, TREND_BARS, useEmaProgress, watchEma, type EmaState, type EmaTf } from '../lib/emaScan';
 import { fmtPct, fmtPrice, fmtUsd } from '../lib/format';
 import { mix, useSize } from '../lib/hooks';
 import { liqTotals, market } from '../lib/market';
@@ -27,6 +27,23 @@ const VIEWS: { id: View; label: string; title: string; name: string }[] = [
 ];
 const TF_KEY = 'term.maptf.v1';
 const EMA_TF_KEY = 'term.mapematf.v1';
+const EMA_MODE_KEY = 'term.mapemamode.v1';
+type EmaMode = 'spike' | 'approach' | 'crossed' | 'all';
+/** volume at least this many times the average candle counts as a spike */
+const SPIKE_RVOL = 1.5;
+/** only coins this close (%) count as "about to reach it" */
+const NEAR_PCT = 8;
+const EMA_MODES: { id: EmaMode; label: string; title: string }[] = [
+  { id: 'spike', label: 'APPROACH + VOL SPIKE', title: `Heading toward the 200 EMA (within ${NEAR_PCT}%) with volume at least ${SPIKE_RVOL}× the average candle — the setups that tend to reach and test it` },
+  { id: 'approach', label: 'APPROACHING', title: `Not there yet, but closer to the 200 EMA than ${TREND_BARS} candles ago — about to test it` },
+  { id: 'crossed', label: 'JUST CROSSED', title: `On the other side of the 200 EMA than ${TREND_BARS} candles ago` },
+  { id: 'all', label: 'ALL', title: 'Every coin, closest to the 200 EMA first' },
+];
+const STATE_TEXT: Record<EmaState, (above: boolean) => string> = {
+  approach: (above) => (above ? '↓ falling to EMA' : '↑ rising to EMA'),
+  crossed: (above) => (above ? '✕ broke above' : '✕ broke below'),
+  away: (above) => (above ? 'moving up, away' : 'moving down, away'),
+};
 /** distance from the EMA (in %) that gets the full color */
 const EMA_CAP = 3;
 
@@ -84,12 +101,29 @@ export function HeatmapWindow({ win, focused }: { win: Win; focused: boolean }) 
     localStorage.setItem(EMA_TF_KEY, t);
     setEmaTfState(t);
   };
+  const [emaMode, setEmaModeState] = useState<EmaMode>(() => {
+    const saved = localStorage.getItem(EMA_MODE_KEY) as EmaMode | null;
+    return saved && EMA_MODES.some((m) => m.id === saved) ? saved : 'spike';
+  });
+  const setEmaMode = (m: EmaMode) => {
+    localStorage.setItem(EMA_MODE_KEY, m);
+    setEmaModeState(m);
+  };
   const [bodyRef, size] = useSize<HTMLDivElement>();
   const [hover, setHover] = useState<Hover | null>(null);
 
   const toolbar = (
     <>
       <ViewTabs view={view} onPick={(v) => setWinProps(win.id, { tab: v })} />
+      {view === 'ema' && (
+        <div className="seg">
+          {EMA_MODES.map((m) => (
+            <button key={m.id} className={emaMode === m.id ? 'on' : ''} title={m.title} onClick={() => setEmaMode(m.id)}>
+              {m.label}
+            </button>
+          ))}
+        </div>
+      )}
       {view === 'ema' ? (
         <div className="seg map-tf" title="Chart timeframe the 200 EMA is taken from">
           {EMA_TFS.map((t) => (
@@ -113,7 +147,7 @@ export function HeatmapWindow({ win, focused }: { win: Win; focused: boolean }) 
   return (
     <WindowFrame win={win} focused={focused} code="HM" title={`${VIEWS.find((v) => v.id === view)!.name} · ${view === 'ema' ? EMA_TF_LABEL[emaTf] : CHANGE_TF_LABEL[tf]}`} toolbar={toolbar}>
       <div className="hm hm-map" ref={bodyRef} onMouseLeave={() => setHover(null)}>
-        {size.w > 0 && <MarketMap w={size.w} h={size.h} view={view} tf={tf} emaTf={emaTf} setHover={setHover} />}
+        {size.w > 0 && <MarketMap w={size.w} h={size.h} view={view} tf={tf} emaTf={emaTf} emaMode={emaMode} setHover={setHover} />}
         {hover && (
           <div className="tip" style={{ left: Math.min(hover.x + 14, size.w - 210), top: Math.min(hover.y + 14, size.h - 160) }}>
             <div className="tip-title">{hover.title}</div>
@@ -272,7 +306,7 @@ function pctColor(pct: number, cap: number) {
 
 /* ---------------- the map ---------------- */
 
-function MarketMap({ w, h, view, tf, emaTf, setHover }: { w: number; h: number; view: View; tf: ChangeTf; emaTf: EmaTf; setHover: (h: Hover | null) => void }) {
+function MarketMap({ w, h, view, tf, emaTf, emaMode, setHover }: { w: number; h: number; view: View; tf: ChangeTf; emaTf: EmaTf; emaMode: EmaMode; setHover: (h: Hover | null) => void }) {
   const supply = useSupply();
   const tickers = useStore(market, (s) => s.tickers);
   const funding = useStore(market, (s) => s.funding);
@@ -325,10 +359,16 @@ function MarketMap({ w, h, view, tf, emaTf, setHover }: { w: number; h: number; 
       // the coins trading closest to their 200 EMA; the closer, the bigger
       const dist = (c: Coin) => Math.abs(gapOf(c)?.pct ?? Infinity);
       coins = emaCoins(emaTf)
-        .filter((c) => gapOf(c))
+        .filter((c) => {
+          const g = gapOf(c);
+          if (!g) return false;
+          if (emaMode === 'spike') return g.state === 'approach' && g.rvol >= SPIKE_RVOL && Math.abs(g.pct) <= NEAR_PCT;
+          return emaMode === 'all' || g.state === emaMode;
+        })
         .sort((a, b) => dist(a) - dist(b))
         .slice(0, TILES);
-      sizeOf = (c) => 1 / (dist(c) + 0.3);
+      // closer = bigger; in the spike view more volume also = bigger
+      sizeOf = (c) => (emaMode === 'spike' ? Math.sqrt(gapOf(c)!.rvol) : 1) / (dist(c) + 0.3);
       floor = 0.1;
     } else {
       // liquidations are tracked for your coins
@@ -340,13 +380,17 @@ function MarketMap({ w, h, view, tf, emaTf, setHover }: { w: number; h: number; 
     const items = coins.map((c) => ({ coin: c, value: Math.max(sizeOf(c), top * floor) })).sort((a, b) => b.value - a.value);
     return squarify(items, w, h - MAP_BAR);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [w, h, view, tf, emaTf, slot, haveData, myCoins.join(','), crypto.length, Object.keys(supply).length > 0, progress.version, emaProgress.version, view === 'liqs' ? liqs.length : 0]);
+  }, [w, h, view, tf, emaTf, emaMode, slot, haveData, myCoins.join(','), crypto.length, Object.keys(supply).length > 0, progress.version, emaProgress.version, view === 'liqs' ? liqs.length : 0]);
 
   if (!haveData) return <div className="empty">Loading market…</div>;
 
   const loadingTf = !isEma && tf !== '24h' && view !== 'liqs' && view !== 'mcap' && (progress.loading || progress.loaded === 0);
   const emptyMsg = isEma
-    ? `Working out the 200 EMA on the ${tfName} chart for the ${EMA_COINS} most traded coins… ${emaProgress.loaded}/${emaProgress.total || EMA_COINS}`
+    ? emaProgress.loaded > 0 && !emaProgress.loading
+      ? emaMode === 'spike'
+        ? `No coin is heading to its 200 EMA on the ${EMA_TF_LABEL[emaTf]} chart with a volume spike (≥ ${SPIKE_RVOL}×) right now — APPROACHING shows them without the volume condition`
+        : `No coin is ${emaMode === 'crossed' ? 'crossing' : 'heading toward'} its 200 EMA on the ${EMA_TF_LABEL[emaTf]} chart right now`
+      : `Working out the 200 EMA on the ${tfName} chart for the ${EMA_COINS} most traded coins… ${emaProgress.loaded}/${emaProgress.total || EMA_COINS}`
     : view === 'liqs'
       ? `No liquidations on your coins in the last ${tfName}`
       : loadingTf
@@ -387,7 +431,7 @@ function MarketMap({ w, h, view, tf, emaTf, setHover }: { w: number; h: number; 
           // the headline number under the coin name: what this view is about
           const headline = gap ? fmtPct(gap.pct) : view === 'volume' ? fmtUsd(vol?.usd) : view === 'mcap' ? fmtUsd(mc) : liq ? fmtUsd(liq.total) : pctText;
           const second = gap
-            ? `EMA ${fmtPrice(r.coin, gap.ema)}`
+            ? STATE_TEXT[gap.state](gap.pct >= 0)
             : view === 'volume' || view === 'mcap'
               ? pctText
               : liq
@@ -404,6 +448,7 @@ function MarketMap({ w, h, view, tf, emaTf, setHover }: { w: number; h: number; 
           return (
             <div
               key={r.coin}
+              data-coin={r.coin}
               className="map-tile"
               style={{ left: r.x, top: r.y, width: Math.max(0, r.w - MAP_GAP), height: Math.max(0, r.h - MAP_GAP), background: cv == null ? '#262c35' : pctColor(cv, cap) }}
               onClick={(e) => showChart(r.coin, isEma ? emaTf : undefined, e.shiftKey)}
@@ -413,7 +458,13 @@ function MarketMap({ w, h, view, tf, emaTf, setHover }: { w: number; h: number; 
                 const d = t?.chgPct ?? 0;
                 const lines: Hover['lines'] = [{ k: 'Price', v: fmtPrice(r.coin, t?.last) }];
                 if (gap) {
-                  lines.push({ k: `200 EMA · ${tfName} chart`, v: fmtPrice(r.coin, gap.ema) }, { k: gap.pct >= 0 ? 'Price above EMA by' : 'Price below EMA by', v: fmtPct(Math.abs(gap.pct), 2, false), cls: gap.pct >= 0 ? 'up' : 'down' });
+                  lines.push(
+                    { k: `200 EMA · ${tfName} chart`, v: fmtPrice(r.coin, gap.ema) },
+                    { k: gap.pct >= 0 ? 'Price above EMA by' : 'Price below EMA by', v: fmtPct(Math.abs(gap.pct), 2, false), cls: gap.pct >= 0 ? 'up' : 'down' },
+                    { k: `${TREND_BARS} candles ago`, v: gap.prevPct == null ? '—' : `${gap.prevPct >= 0 ? 'above' : 'below'} by ${fmtPct(Math.abs(gap.prevPct), 2, false)}` },
+                    { k: 'Heading', v: STATE_TEXT[gap.state](gap.pct >= 0) },
+                    { k: 'Volume vs avg candle', v: `${gap.rvol.toFixed(2)}×`, cls: gap.rvol >= SPIKE_RVOL ? 'up' : undefined },
+                  );
                 } else if (tf !== '24h') lines.push({ k: `${tfName} change`, v: pctText, cls: (pct ?? 0) >= 0 ? 'up' : 'down' });
                 lines.push({ k: '24h change', v: fmtPct(d), cls: d >= 0 ? 'up' : 'down' });
                 if (liq) {
@@ -435,7 +486,7 @@ function MarketMap({ w, h, view, tf, emaTf, setHover }: { w: number; h: number; 
                   {volText && <i style={{ fontSize: volFs }}>{volText}</i>}
                   {big && roomForSecond && <i style={{ fontSize: Math.max(9, fs * 0.45) }}>{second}</i>}
                   {big && r.h > 64 && movers && mc != null && <i style={{ fontSize: Math.max(9, fs * 0.42) }}>MC {fmtUsd(mc)}</i>}
-                  {big && r.h > 64 && isEma && <i style={{ fontSize: Math.max(9, fs * 0.42) }}>{fmtPrice(r.coin, t?.last)}</i>}
+                  {gap && r.h > 46 && r.w > 50 && <i style={{ fontSize: Math.max(9, fs * 0.42) }}>{gap.rvol >= SPIKE_RVOL ? '🔥 ' : ''}Vol {gap.rvol.toFixed(1)}×</i>}
                 </div>
               )}
             </div>

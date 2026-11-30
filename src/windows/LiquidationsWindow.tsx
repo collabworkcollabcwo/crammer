@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { fmtPrice, fmtTime, fmtUsd } from '../lib/format';
 import { useNow } from '../lib/hooks';
-import { LIQ_LINE_MIN, LIQ_LINE_SIZES, liqOverlay, togglePin, useLiqOverlay } from '../lib/liqOverlay';
+import { LIQ_LINE_SIZES, liqOverlay, togglePin, useLiqOverlay } from '../lib/liqOverlay';
 import { liqTotals, market } from '../lib/market';
 import { useStore } from '../lib/store';
 import { meta, useMyCoins, type Coin } from '../lib/symbols';
@@ -129,7 +129,18 @@ export function LiquidationsWindow({ win, focused }: { win: Win; focused: boolea
             const big = l.usd >= meta(l.coin).bigLiq;
             const huge = l.usd >= meta(l.coin).bigLiq * 4;
             return (
-              <div key={l.id} className={`tape-row ${l.side === 'long' ? 'liq-long' : 'liq-short'} ${big ? 'big' : ''} ${huge ? 'huge' : ''} ${now - l.ts < 4000 ? 'fresh' : ''}`}>
+              <div
+                key={l.id}
+                data-coin={l.coin}
+                className={`tape-row clickable ${ov.pinned.includes(l.id) ? 'pinned' : ''} ${l.side === 'long' ? 'liq-long' : 'liq-short'} ${big ? 'big' : ''} ${huge ? 'huge' : ''} ${now - l.ts < 4000 ? 'fresh' : ''}`}
+                title={ov.pinned.includes(l.id) ? 'On the chart — click to remove it' : 'Click to show where this position was liquidated on the chart'}
+                onClick={() => {
+                  // any size: a dot on the chart where it happened, with a line at the price
+                  const adding = !ov.pinned.includes(l.id);
+                  togglePin(l.id);
+                  if (adding) showChart(l.coin);
+                }}
+              >
                 <span className="muted">{fmtTime(l.ts)}</span>
                 <span className="muted">{EXCH_NAME[l.exch]}</span>
                 <span>{l.coin}</span>
@@ -138,21 +149,7 @@ export function LiquidationsWindow({ win, focused }: { win: Win; focused: boolea
                 <span className="r">
                   <b>{fmtUsd(l.usd)}</b>
                 </span>
-                {l.usd >= LIQ_LINE_MIN ? (
-                  <button
-                    className={`pin ${ov.pinned.includes(l.id) ? 'on' : ''}`}
-                    title={ov.pinned.includes(l.id) ? 'Remove this line from the chart' : 'Draw this liquidation on the chart as a line'}
-                    onClick={() => {
-                      const adding = !ov.pinned.includes(l.id);
-                      togglePin(l.id);
-                      if (adding) showChart(l.coin);
-                    }}
-                  >
-                    {ov.pinned.includes(l.id) ? '★' : '☆'}
-                  </button>
-                ) : (
-                  <span />
-                )}
+                <span className={`pin ${ov.pinned.includes(l.id) ? 'on' : ''}`}>{ov.pinned.includes(l.id) ? '★' : '☆'}</span>
               </div>
             );
           })}

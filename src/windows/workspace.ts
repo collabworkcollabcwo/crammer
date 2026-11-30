@@ -10,7 +10,12 @@ export interface WinProps {
   tab?: string;
   /** chart indicators; undefined = defaults (EMA 20/50/200) */
   indicators?: IndSpec[];
+  /** bumped by "reset this window" so a chart re-centres even when nothing else changed */
+  resetKey?: number;
 }
+
+export const KIND_LABEL: Record<WinKind, string> = { chart: 'Chart', heatmap: 'Heatmap', vol: 'Volume benchmark', liq: 'Liquidations', watch: 'Watchlist', hl: 'Hyperliquid', help: 'Help' };
+export const KINDS = Object.keys(KIND_LABEL) as WinKind[];
 
 export interface Win {
   id: string;
@@ -22,6 +27,8 @@ export interface Win {
   h: number;
   z: number;
   max?: boolean;
+  /** how the window was before "reset this window" — pressing reset again brings this back */
+  stash?: { x: number; y: number; w: number; h: number; max?: boolean; props: WinProps };
 }
 
 interface WorkspaceState {
@@ -134,15 +141,85 @@ function save() {
 workspace.subscribe(() => {
   // the user moved / opened / closed something → that becomes the new arrangement to scale from
   if (!scaling) base = null;
+  record();
   clearTimeout(saveTimer);
   saveTimer = setTimeout(save, 300);
 });
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 
-export function openWindow(kind: WinKind, props: WinProps = {}, geom?: Partial<Pick<Win, 'x' | 'y' | 'w' | 'h'>>) {
+/* ---------------- undo / redo ---------------- */
+
+/**
+ * Every change the user makes to the windows (move, resize, open, close, another coin or timeframe,
+ * an indicator…) is one step that Ctrl+Z takes back. Bringing a window to the front is not a step,
+ * and neither is the layout following the browser's size.
+ */
+const HISTORY_MAX = 100;
+let undoStack: Win[][] = [];
+let redoStack: Win[][] = [];
+/** > 0 while changes must not become undo steps (undo itself, or inside one grouped action) */
+let quiet = 0;
+const keyOf = (wins: Win[]) => JSON.stringify(wins.map((w) => ({ ...w, z: 0 })));
+let seen: { wins: Win[]; key: string } = { wins: [], key: keyOf([]) };
+export const history = createStore({ undo: 0, redo: 0 });
+const publishHistory = () => {
+  const h = history.get();
+  if (h.undo !== undoStack.length || h.redo !== redoStack.length) history.set({ undo: undoStack.length, redo: redoStack.length });
+};
+
+function record() {
+  const cur = workspace.get().wins;
+  if (cur === seen.wins) return;
+  const key = keyOf(cur);
+  if (key !== seen.key && !quiet && !scaling) {
+    undoStack.push(seen.wins);
+    if (undoStack.length > HISTORY_MAX) undoStack.shift();
+    redoStack = [];
+    publishHistory();
+  }
+  seen = { wins: cur, key };
+}
+
+/** Several changes that should undo as one (e.g. the default layout). */
+function grouped(fn: () => void) {
+  const before = seen;
+  quiet++;
+  try {
+    fn();
+  } finally {
+    quiet--;
+  }
+  if (seen.key !== before.key) {
+    undoStack.push(before.wins);
+    if (undoStack.length > HISTORY_MAX) undoStack.shift();
+    redoStack = [];
+    publishHistory();
+  }
+}
+
+function travel(from: Win[][], to: Win[][]): boolean {
+  const target = from.pop();
+  if (!target) return false;
   const s = workspace.get();
-  // singletons: focus instead of duplicating
-  if (kind !== 'chart') {
+  to.push(s.wins);
+  quiet++;
+  const top = target.reduce<Win | null>((a, b) => (!a || b.z > a.z ? b : a), null);
+  workspace.set({ wins: target, z: Math.max(s.z, ...target.map((w) => w.z)), focused: target.some((w) => w.id === s.focused) ? s.focused : (top?.id ?? null) });
+  quiet--;
+  clampWindows(); // the step may have been taken on a bigger screen
+  publishHistory();
+  return true;
+}
+export const undo = () => travel(undoStack, redoStack);
+export const redo = () => travel(redoStack, undoStack);
+
+export function openWindow(kind: WinKind, props: WinProps = {}, geom?: Partial<Pick<Win, 'x' | 'y' | 'w' | 'h'>>, alwaysNew = false) {
+  const s = workspace.get();
+  // commands and buttons focus the window that is already there; duplicating, pasting and
+  // "open in a new chart" ask for another one on purpose
+  if (alwaysNew) {
+    /* fall through to creating it */
+  } else if (kind !== 'chart') {
     const existing = s.wins.find((w) => w.kind === kind);
     if (existing) {
       if (props.tab || props.coin) updateWindow(existing.id, { props: { ...existing.props, ...props } });
@@ -179,6 +256,112 @@ export function closeWindow(id: string) {
 
 export function closeAll() {
   workspace.set({ wins: [], focused: null });
+}
+
+/* ---------------- copy / paste, change type, reset one window ---------------- */
+
+let clip: { kind: WinKind; props: WinProps; w: number; h: number } | null = null;
+export const hasClip = () => clip !== null;
+
+export function copyWindow(id: string): Win | undefined {
+  const win = workspace.get().wins.find((w) => w.id === id);
+  if (win) clip = { kind: win.kind, props: structuredClone(win.props), w: win.w, h: win.h };
+  return win;
+}
+export function cutWindow(id: string) {
+  const win = copyWindow(id);
+  if (win) closeWindow(id);
+  return win;
+}
+/** A copy of the copied window, placed a step down-right of where the original is (or at `at`). */
+export function pasteWindow(at?: { x: number; y: number }) {
+  if (!clip) return undefined;
+  const { wins, focused } = workspace.get();
+  const near = wins.find((w) => w.id === focused);
+  const w = Math.min(clip.w, area.w);
+  const h = Math.min(clip.h, area.h);
+  const x = at ? at.x : near ? near.x + 28 : undefined;
+  const y = at ? at.y : near ? near.y + 28 : undefined;
+  return openWindow(clip.kind, structuredClone(clip.props), { w, h, x: x == null ? undefined : Math.max(0, Math.min(area.w - w, x)), y: y == null ? undefined : Math.max(0, Math.min(area.h - h, y)) }, true);
+}
+export function duplicateWindow(id: string) {
+  const keep = clip;
+  const win = copyWindow(id);
+  if (win) {
+    focusWindow(id);
+    grouped(() => pasteWindow());
+  }
+  clip = keep; // duplicating doesn't overwrite what the user copied
+}
+
+/** What a window shows when it is first opened. */
+function defaultProps(kind: WinKind, coin?: Coin): WinProps {
+  if (kind === 'chart') return { coin: coin ?? 'BTC', interval: '1h' };
+  if (kind === 'heatmap') return { tab: 'gainers' };
+  return {};
+}
+
+/** Turn a window into another kind, in place: same spot, same size. */
+export function setWinKind(id: string, kind: WinKind) {
+  const chartCoin = activeChart()?.props.coin;
+  workspace.set((s) => ({
+    wins: s.wins.map((win) => {
+      if (win.id !== id || win.kind === kind) return win;
+      const [mw, mh] = MIN[kind];
+      return { ...win, kind, props: defaultProps(kind, win.props.coin ?? chartCoin), w: Math.max(win.w, mw), h: Math.max(win.h, mh), stash: undefined };
+    }),
+  }));
+  clampWindows();
+}
+
+/** Where a window of this kind sits in the default layout. */
+function defaultGeom(kind: WinKind): { x: number; y: number; w: number; h: number } {
+  const { w: W, h: H } = area;
+  const g = 4;
+  const lw = Math.round(W * 0.6);
+  const rw = W - lw - g * 3;
+  const topH = Math.round(H * 0.62);
+  const botH = H - topH - g * 3;
+  const watchH = Math.min(210, Math.round(topH * 0.4));
+  if (kind === 'chart') return { x: g, y: g, w: lw, h: topH };
+  if (kind === 'watch') return { x: lw + g * 2, y: g, w: rw, h: watchH };
+  if (kind === 'liq') return { x: lw + g * 2, y: watchH + g * 2, w: rw, h: topH - watchH - g };
+  if (kind === 'heatmap') return { x: g, y: topH + g * 2, w: lw, h: botH };
+  if (kind === 'vol') return { x: lw + g * 2, y: topH + g * 2, w: rw, h: botH };
+  // not part of the default layout: default size, centred
+  const w = Math.min(DEFAULT_SIZE[kind][0], W);
+  const h = Math.min(DEFAULT_SIZE[kind][1], H);
+  return { x: Math.round((W - w) / 2), y: Math.round((H - h) / 2), w, h };
+}
+
+const sameProps = (a: WinProps, b: WinProps) => JSON.stringify({ ...a, resetKey: 0 }) === JSON.stringify({ ...b, resetKey: 0 });
+
+/** True when the window is exactly as "reset" leaves it. */
+export function isNatural(win: Win): boolean {
+  const g = defaultGeom(win.kind);
+  return !win.max && win.x === g.x && win.y === g.y && win.w === g.w && win.h === g.h && sameProps(win.props, defaultProps(win.kind, win.props.coin));
+}
+
+/**
+ * Reset one window: its default place and size, default settings (a chart keeps its coin).
+ * It works like a switch — pressed again on a window that is still as the reset left it, it puts
+ * the window back how it was before.
+ */
+export function resetWindow(id: string) {
+  workspace.set((s) => ({
+    wins: s.wins.map((win) => {
+      if (win.id !== id) return win;
+      const resetKey = (win.props.resetKey ?? 0) + 1;
+      if (isNatural(win)) {
+        if (!win.stash) return { ...win, props: { ...win.props, resetKey } };
+        const { props, ...geom } = win.stash;
+        return { ...win, ...geom, props: { ...props, resetKey }, stash: undefined };
+      }
+      const stash = { x: win.x, y: win.y, w: win.w, h: win.h, max: win.max, props: win.props };
+      return { ...win, ...defaultGeom(win.kind), max: false, props: { ...defaultProps(win.kind, win.props.coin), resetKey }, stash };
+    }),
+  }));
+  focusWindow(id);
 }
 
 export function focusWindow(id: string) {
@@ -246,26 +429,23 @@ export function tileWindows() {
   });
 }
 
-/** The default trading layout. */
+/** The default trading layout (one undo step). */
 export function resetLayout() {
-  const { w: W, h: H } = area;
-  const g = 4;
-  const lw = Math.round(W * 0.6);
-  const rw = W - lw - g * 3;
-  const topH = Math.round(H * 0.62);
-  const botH = H - topH - g * 3;
-  const watchH = Math.min(210, Math.round(topH * 0.4));
-  closeAll();
-  workspace.set({ z: 1 });
-  openWindow('chart', { coin: 'BTC', interval: '1h' }, { x: g, y: g, w: lw, h: topH });
-  openWindow('watch', {}, { x: lw + g * 2, y: g, w: rw, h: watchH });
-  openWindow('liq', {}, { x: lw + g * 2, y: watchH + g * 2, w: rw, h: topH - watchH - g });
-  openWindow('heatmap', { tab: 'gainers' }, { x: g, y: topH + g * 2, w: lw, h: botH });
-  openWindow('vol', {}, { x: lw + g * 2, y: topH + g * 2, w: rw, h: botH });
+  grouped(() => {
+    closeAll();
+    workspace.set({ z: 1 });
+    for (const kind of ['chart', 'watch', 'liq', 'heatmap', 'vol'] as WinKind[]) openWindow(kind, defaultProps(kind), defaultGeom(kind));
+  });
 }
 
-/** Restore the saved layout, or build the default one. */
+/** Restore the saved layout, or build the default one. Undo starts from here. */
 export function restoreWorkspace() {
+  restore();
+  undoStack = [];
+  redoStack = [];
+  publishHistory();
+}
+function restore() {
   try {
     const raw = localStorage.getItem(LS_KEY);
     const parsed = raw ? JSON.parse(raw) : [];

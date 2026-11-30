@@ -1,5 +1,7 @@
 import { useRef, type ReactNode } from 'react';
-import { closeWindow, focusWindow, getArea, minSize, updateWindow, type Win } from './workspace';
+import { openMenu } from '../components/ContextMenu';
+import { buildMenu, closeWithUndo } from './menu';
+import { focusWindow, getArea, isNatural, KIND_LABEL, minSize, resetWindow, updateWindow, type Win } from './workspace';
 
 type Edge = 'e' | 's' | 'se' | 'w' | 'sw';
 
@@ -86,17 +88,36 @@ export function WindowFrame({ win, focused, code, title, toolbar, children }: Pr
   };
 
   const style = win.max ? { zIndex: win.z } : { left: win.x, top: win.y, width: win.w, height: win.h, zIndex: win.z };
+  // reset works like a switch: on a window that is still as the reset left it, it goes back
+  const canGoBack = !!win.stash && isNatural(win);
 
   return (
-    <div ref={ref} className={`win ${focused ? 'focused' : ''} ${win.max ? 'max' : ''}`} style={style} onPointerDown={() => focusWindow(win.id)}>
+    <div ref={ref} data-win={win.id} className={`win ${focused ? 'focused' : ''} ${win.max ? 'max' : ''}`} style={style} onPointerDown={() => focusWindow(win.id)}>
       <div className="win-title" onPointerDown={(e) => startGesture(e, 'move')} onDoubleClick={() => updateWindow(win.id, { max: !win.max })}>
-        <span className="win-code">{code}</span>
+        <button
+          className="win-code"
+          title={`${KIND_LABEL[win.kind]} — click (or right-click the window) to duplicate it, copy it, or change it into another window`}
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            openMenu(r.left, r.bottom + 2, buildMenu(undefined, win.id));
+          }}
+        >
+          {code}
+          <i>▾</i>
+        </button>
         <span className="win-name">{title}</span>
         <div className="win-toolbar">{toolbar}</div>
+        <button
+          className={`win-btn reset ${canGoBack ? 'on' : ''}`}
+          title={canGoBack ? 'Back to how this window was before the reset' : 'Reset this window: default place, size and settings (click again to go back)'}
+          onClick={() => resetWindow(win.id)}
+        >
+          {canGoBack ? '↶' : '↺'}
+        </button>
         <button className="win-btn" title={win.max ? 'Restore' : 'Maximize (double-click title)'} onClick={() => updateWindow(win.id, { max: !win.max })}>
           {win.max ? '❐' : '□'}
         </button>
-        <button className="win-btn close" title="Close" onClick={() => closeWindow(win.id)}>
+        <button className="win-btn close" title="Close" onClick={() => closeWithUndo(win.id)}>
           ✕
         </button>
       </div>

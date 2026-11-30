@@ -77,7 +77,7 @@ export function WatchlistWindow({ win, focused }: { win: Win; focused: boolean }
               const liq = liqTotals(s.liqs, coin, now - 3_600_000);
               const rangePos = t ? ((t.last - t.low24) / Math.max(1e-9, t.high24 - t.low24)) * 100 : 50;
               return (
-                <tr key={coin} onClick={(e) => showChart(coin, undefined, e.shiftKey)} title={`Show ${name} on the chart (shift-click: new window)`}>
+                <tr key={coin} data-coin={coin} onClick={(e) => showChart(coin, undefined, e.shiftKey)} title={`Show ${name} on the chart (shift-click: new window)`}>
                   <td>
                     {myCoins.length > 1 && (
                       <button

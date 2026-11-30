@@ -76,6 +76,7 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
     setSpecs((cur) => (cur.some((x) => x.type === type && x.period === period) ? cur : [...cur, makeSpec(type, period, cur)]));
   };
   const removeIndicator = (id: string) => setSpecs((cur) => cur.filter((x) => x.id !== id));
+  const setColor = (id: string, color: string) => setSpecs((cur) => cur.map((x) => (x.id === id ? { ...x, color } : x)));
 
   const el = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -357,7 +358,8 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
     return () => {
       cancelled = true;
       stopWs?.();
-      chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
+      // when the window closes the chart is already gone by now
+      if (chartRef.current) chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
       dataRef.current = { candles: [], stats: new Map(), byTime: new Map() };
       lastLegend.current = null;
       setLegend(null);
@@ -565,13 +567,13 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
           onClose={() => setSearching(false)}
         />
       )}
-      {indOpen && <IndicatorSheet active={specs} onAdd={addIndicator} onRemove={removeIndicator} onClose={() => setIndOpen(false)} />}
+      {indOpen && <IndicatorSheet active={specs} onAdd={addIndicator} onRemove={removeIndicator} onColor={setColor} onClose={() => setIndOpen(false)} />}
     </div>
   );
 }
 
 /** The desktop "ƒx Indicators" search, as a full-screen sheet: same search, same results, same list of what's on the chart. */
-function IndicatorSheet({ active, onAdd, onRemove, onClose }: { active: IndSpec[]; onAdd: (t: IndType, p: number) => void; onRemove: (id: string) => void; onClose: () => void }) {
+function IndicatorSheet({ active, onAdd, onRemove, onColor, onClose }: { active: IndSpec[]; onAdd: (t: IndType, p: number) => void; onRemove: (id: string) => void; onColor: (id: string, c: string) => void; onClose: () => void }) {
   const [q, setQ] = useState('');
   const results = searchIndicators(q);
   return (
@@ -600,8 +602,12 @@ function IndicatorSheet({ active, onAdd, onRemove, onClose }: { active: IndSpec[
         <div className="m-ind-active">
           <span className="muted">On chart:</span>
           {active.map((a) => (
+            <span key={a.id} className="m-ind-pair">
+            {/* tap the dot to pick any colour */}
+            <label className="m-ind-color" style={{ background: a.color }} aria-label={`${indLabel(a)} colour`}>
+              <input type="color" value={/^#[0-9a-f]{6}$/i.test(a.color) ? a.color : '#ffffff'} onChange={(e) => onColor(a.id, e.target.value)} />
+            </label>
             <button
-              key={a.id}
               className="m-ind-tag"
               style={{ borderColor: a.color, color: a.color }}
               aria-label={`Remove ${indLabel(a)}`}
@@ -612,6 +618,7 @@ function IndicatorSheet({ active, onAdd, onRemove, onClose }: { active: IndSpec[
             >
               {indLabel(a)} <i>✕</i>
             </button>
+            </span>
           ))}
         </div>
       )}

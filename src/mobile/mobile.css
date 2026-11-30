@@ -986,3 +986,24 @@
     font-size: 24px;
   }
 }
+
+.m-ind-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.m-ind-color {
+  position: relative;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  overflow: hidden;
+}
+.m-ind-color input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+}

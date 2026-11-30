@@ -21,7 +21,7 @@ import { reconnectingWs } from '../lib/ws';
 import { INTERVAL_LABEL, INTERVALS, isSpotInterval, meta as coinMeta, pairParts, useMyCoins, type Coin, type Interval } from '../lib/symbols';
 import { CoinSearch } from '../components/CoinSearch';
 import { alpha, BG, BORDER, DOWN, GRID, MONO, MUTED, toChartTime, UP } from '../lib/theme';
-import { computeIndicator, DEFAULT_INDICATORS, IND_DEFS, indLabel, knownSpecs, makeSpec, searchIndicators, type IndSpec, type IndType } from '../lib/indicators';
+import { computeIndicator, DEFAULT_INDICATORS, IND_DEFS, indLabel, knownSpecs, makeSpec, PALETTE, searchIndicators, type IndSpec, type IndType } from '../lib/indicators';
 import { LOOKBACK, VERDICT_INFO, verdictText, verdictTone, volumeStats, type VolStat } from '../lib/volume';
 import { WindowFrame } from './WindowFrame';
 import { setWinProps, type Win } from './workspace';
@@ -57,6 +57,9 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
     setSpecs([...specs, makeSpec(type, period, specs)]);
   };
   const [legend, setLegend] = useState<Legend | null>(null);
+  /** indicator whose colour is being picked */
+  const [colorFor, setColorFor] = useState<string | null>(null);
+  const setColor = (id: string, color: string) => setSpecs(specs.map((x) => (x.id === id ? { ...x, color } : x)));
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -173,9 +176,10 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
       timer = undefined;
       const o = liqOverlay.get();
       const pinned = new Set(o.pinned);
-      const mine = market.get().liqs.filter((l) => l.coin === coin && l.usd >= LIQ_LINE_MIN);
-      // pinned ones always show; "all" adds the biggest few so labels don't bury the candles
-      const picked = mine.filter((l) => pinned.has(l.id));
+      const all = market.get().liqs.filter((l) => l.coin === coin);
+      const mine = all.filter((l) => l.usd >= LIQ_LINE_MIN);
+      // ones clicked in the Liquidations window always show, whatever their size; "all" adds the biggest few
+      const picked = all.filter((l) => pinned.has(l.id));
       if (o.showAll) {
         const rest = mine
           .filter((l) => !pinned.has(l.id) && l.usd >= o.minUsd)
@@ -195,7 +199,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
       u1();
       u2();
       clearTimeout(timer);
-      prim.setItems([]);
+      if (chartRef.current) prim.setItems([]);
     };
   }, [coin]);
 
@@ -409,11 +413,25 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
     return () => {
       cancelled = true;
       stopWs?.();
-      chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
+      // when the window closes the chart is already gone by now
+      if (chartRef.current) chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
       dataRef.current = { candles: [], stats: new Map(), byTime: new Map() };
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [coin, interval]);
+
+  /** auto-scale the price again and show the latest candles */
+  const fit = () => {
+    seriesRef.current?.candles.priceScale().applyOptions({ autoScale: true });
+    const n = dataRef.current.candles.length;
+    chartRef.current?.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 160), to: n + 6 });
+  };
+  // "reset this window" re-centres the chart even when the coin and timeframe stay the same
+  const resetKey = win.props.resetKey;
+  useEffect(() => {
+    if (resetKey != null) fit();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetKey]);
 
   const lg = legend;
   const chg = lg ? ((lg.c.close - lg.c.open) / lg.c.open) * 100 : 0;
@@ -442,11 +460,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
         <button
           className="fit-btn"
           title="Re-centre the chart on the latest price"
-          onClick={() => {
-            seriesRef.current?.candles.priceScale().applyOptions({ autoScale: true });
-            const n = dataRef.current.candles.length;
-            chartRef.current?.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 160), to: n + 6 });
-          }}
+          onClick={fit}
         >
           ⤢
         </button>
@@ -531,8 +545,10 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
                   const v = out && i >= 0 ? (out.lines[0]?.[i] ?? null) : null;
                   const isPrice = !IND_DEFS[spec.type].pane;
                   return (
-                    <span key={spec.id} className="ind-chip" style={{ color: spec.color }} title={IND_DEFS[spec.type].full}>
-                      ━ {indLabel(spec)}
+                    <span key={spec.id} className="ind-chip" style={{ color: spec.color }}>
+                      <button className="ind-name" style={{ color: spec.color }} title={`${IND_DEFS[spec.type].full} — click to change its colour`} onClick={() => setColorFor((cur) => (cur === spec.id ? null : spec.id))}>
+                        ━ {indLabel(spec)}
+                      </button>
                       <b>{v == null ? '' : isPrice ? fmtPrice(coin, v) : v.toFixed(spec.type === 'rsi' ? 1 : 2)}</b>
                       <button className="ind-x" title="Remove" onClick={() => setSpecs(specs.filter((x) => x.id !== spec.id))}>
                         ✕
@@ -556,11 +572,50 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
             onClose={() => setCoinSearch(false)}
           />
         )}
+        {colorFor && specs.some((x) => x.id === colorFor) && (
+          <ColorPicker spec={specs.find((x) => x.id === colorFor)!} onPick={(c) => setColor(colorFor, c)} onClose={() => setColorFor(null)} />
+        )}
         {searchOpen && <IndicatorSearch active={specs} onAdd={addIndicator} onRemove={(id) => setSpecs(specs.filter((x) => x.id !== id))} onClose={() => setSearchOpen(false)} />}
         {loading && !error && <div className="chart-overlay">Loading {coin}…</div>}
         {error && <div className="chart-overlay err">{error}</div>}
       </div>
     </WindowFrame>
+  );
+}
+
+/** Pick an indicator's colour: quick swatches, or any colour from the system picker. */
+function ColorPicker({ spec, onPick, onClose }: { spec: IndSpec; onPick: (c: string) => void; onClose: () => void }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as HTMLElement;
+      if (box.current?.contains(t) || t.closest('.ind-name')) return;
+      onClose();
+    };
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    document.addEventListener('pointerdown', onDown, true);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [onClose]);
+  const swatches = [...PALETTE, '#ffffff', '#ff4d4f', '#16c784', '#ffa028'];
+  return (
+    <div className="color-pop" ref={box} onPointerDown={(e) => e.stopPropagation()}>
+      <div className="color-title" style={{ color: spec.color }}>
+        {indLabel(spec)} colour
+      </div>
+      <div className="color-grid">
+        {swatches.map((c) => (
+          <button key={c} className={`color-sw ${c.toLowerCase() === spec.color.toLowerCase() ? 'on' : ''}`} style={{ background: c }} title={c} onClick={() => onPick(c)} />
+        ))}
+      </div>
+      <label className="color-custom">
+        Any colour
+        <input type="color" value={/^#[0-9a-f]{6}$/i.test(spec.color) ? spec.color : '#ffffff'} onChange={(e) => onPick(e.target.value)} />
+      </label>
+    </div>
   );
 }
 

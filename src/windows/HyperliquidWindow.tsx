@@ -38,7 +38,7 @@ export function HyperliquidWindow({ win, focused }: { win: Win; focused: boolean
                   const bin = tickers[a.coin]?.last;
                   const basis = bin ? ((a.mark - bin) / bin) * 100 : null;
                   return (
-                    <tr key={a.coin} onClick={(e) => showChart(a.coin, undefined, e.shiftKey)} title="Show on the chart (shift-click: new window)">
+                    <tr key={a.coin} data-coin={a.coin} onClick={(e) => showChart(a.coin, undefined, e.shiftKey)} title="Show on the chart (shift-click: new window)">
                       <td>
                         <b>{a.coin}</b>
                       </td>

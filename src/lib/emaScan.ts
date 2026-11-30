@@ -6,7 +6,8 @@
  * then the usual recurrence) from 1000 candles, so the number matches the "EMA 200" label on the
  * chart. Only closed candles are stored; the forming candle is folded in live from the ticker
  * price, which is why the distance moves every second without re-downloading anything.
- * When a candle closes, each coin is rolled forward from its last few candles.
+ * Every pass (15s) each coin's last few candles are fetched: closed ones roll the EMA forward, and the
+ * forming one gives the live volume, compared with the coin's average candle (RVOL) to spot spikes.
  */
 import { market } from './market';
 import { NOT_MOVERS } from './movers';
@@ -24,12 +25,24 @@ const K = 2 / (EMA_PERIOD + 1);
 const HISTORY = 1000;
 const BATCH = 20;
 
+/** how many closed candles back "where was it before" looks */
+export const TREND_BARS = 3;
+
 interface Row {
   /** EMA at the last closed candle */
   ema: number;
   /** open time of the candle that is forming now */
   forming: number;
+  /** close and EMA of the last few closed candles, oldest first */
+  hist: { px: number; ema: number }[];
+  /** $ volume of the last VOL_BARS closed candles */
+  vols: number[];
+  /** $ volume of the forming candle so far, and of the candle before it */
+  liveVol: number;
+  prevVol: number;
 }
+/** candles in the volume average */
+const VOL_BARS = 20;
 const rows: Record<EmaTf, Map<Coin, Row>> = { '1h': new Map(), '2h': new Map(), '4h': new Map(), '1d': new Map() };
 /** coins without 200 closed candles on a timeframe yet (new listings) — not asked again this session */
 const tooNew: Record<EmaTf, Set<Coin>> = { '1h': new Set(), '2h': new Set(), '4h': new Set(), '1d': new Set() };
@@ -41,16 +54,19 @@ interface K1 {
   open: number; // open time
   close: number; // close time
   px: number; // close price
+  q: number; // $ volume
 }
 async function klines(symbol: string, tf: EmaTf, limit: number): Promise<K1[]> {
   const res = await fetch(`https://fapi.binance.com/fapi/v1/klines?symbol=${symbol}&interval=${tf}&limit=${limit}`);
   if (!res.ok) throw new Error(String(res.status));
-  return ((await res.json()) as (string | number)[][]).map((r) => ({ open: +r[0], close: +r[6], px: +r[4] }));
+  return ((await res.json()) as (string | number)[][]).map((r) => ({ open: +r[0], close: +r[6], px: +r[4], q: +r[7] }));
 }
 
 async function loadCoin(coin: Coin, tf: EmaTf) {
   const now = Date.now();
-  const closed = (await klines(meta(coin).binance, tf, HISTORY)).filter((k) => k.close < now);
+  const all = await klines(meta(coin).binance, tf, HISTORY);
+  const closed = all.filter((k) => k.close < now);
+  const forming = all.find((k) => k.close >= now);
   if (closed.length < EMA_PERIOD) {
     tooNew[tf].add(coin);
     rows[tf].delete(coin);
@@ -59,20 +75,39 @@ async function loadCoin(coin: Coin, tf: EmaTf) {
   let ema = 0;
   for (let i = 0; i < EMA_PERIOD; i++) ema += closed[i].px;
   ema /= EMA_PERIOD;
-  for (let i = EMA_PERIOD; i < closed.length; i++) ema = closed[i].px * K + ema * (1 - K);
-  rows[tf].set(coin, { ema, forming: closed[closed.length - 1].open + INTERVAL_MS[tf] });
+  const hist: Row['hist'] = [];
+  for (let i = EMA_PERIOD; i < closed.length; i++) {
+    ema = closed[i].px * K + ema * (1 - K);
+    if (i >= closed.length - TREND_BARS) hist.push({ px: closed[i].px, ema });
+  }
+  rows[tf].set(coin, {
+    ema,
+    forming: closed[closed.length - 1].open + INTERVAL_MS[tf],
+    hist,
+    vols: closed.slice(-VOL_BARS).map((k) => k.q),
+    liveVol: forming?.q ?? 0,
+    prevVol: closed[closed.length - 1].q,
+  });
 }
 
-/** A candle closed since we last looked: fold it into the stored EMA. */
+/** Fold in candles that closed since we last looked, and take the forming candle's volume. */
 async function rollCoin(coin: Coin, tf: EmaTf) {
   const row = rows[tf].get(coin);
   if (!row) return loadCoin(coin, tf);
   const now = Date.now();
   for (const k of await klines(meta(coin).binance, tf, 5)) {
-    if (k.open < row.forming || k.close >= now) continue;
+    if (k.close >= now) {
+      row.liveVol = k.q;
+      continue;
+    }
+    if (k.open < row.forming) continue;
     if (k.open !== row.forming) return loadCoin(coin, tf); // missed more than these few candles → start over
     row.ema = k.px * K + row.ema * (1 - K);
     row.forming = k.open + INTERVAL_MS[tf];
+    row.hist = [...row.hist, { px: k.px, ema: row.ema }].slice(-TREND_BARS);
+    row.vols = [...row.vols, k.q].slice(-VOL_BARS);
+    row.prevVol = k.q;
+    row.liveVol = 0;
   }
 }
 
@@ -89,11 +124,9 @@ const busy = new Set<EmaTf>();
 async function refresh(tf: EmaTf) {
   if (busy.has(tf)) return;
   const now = Date.now();
-  const todo = universe().filter((c) => {
-    if (tooNew[tf].has(c)) return false;
-    const r = rows[tf].get(c);
-    return !r || now >= r.forming + INTERVAL_MS[tf] + 3000; // nothing yet, or its forming candle has closed
-  });
+  // every coin, every pass: live volume needs the forming candle (1 request per coin, cheap)
+  const todo = universe().filter((c) => !tooNew[tf].has(c));
+  void now;
   if (!todo.length) return;
   busy.add(tf);
   const first = rows[tf].size === 0;
@@ -118,10 +151,27 @@ export function watchEma(tf: EmaTf): () => void {
 /** Coins that have a 200 EMA on this timeframe. */
 export const emaCoins = (tf: EmaTf): Coin[] => [...rows[tf].keys()];
 
-/** The live 200 EMA of a coin and how far the price is from it (in %, + = price above). */
-export function emaGap(coin: Coin, tf: EmaTf, last: number | undefined): { ema: number; pct: number } | null {
+/**
+ * Where a coin stands against its 200 EMA:
+ * - approach: same side as a few candles ago, but closer → about to test the EMA
+ * - crossed:  on the other side than a few candles ago → just broke through
+ * - away:     moving away from it
+ */
+export type EmaState = 'approach' | 'crossed' | 'away';
+
+/** The live 200 EMA of a coin, how far the price is from it (in %, + = price above) and which way it's heading. */
+export function emaGap(coin: Coin, tf: EmaTf, last: number | undefined): { ema: number; pct: number; prevPct: number | null; state: EmaState; rvol: number } | null {
   const r = rows[tf].get(coin);
   if (!r || !last) return null;
   const ema = last * K + r.ema * (1 - K);
-  return { ema, pct: (last / ema - 1) * 100 };
+  const pct = (last / ema - 1) * 100;
+  const h = r.hist[0];
+  const prevPct = h ? (h.px / h.ema - 1) * 100 : null;
+  const state: EmaState = prevPct == null ? 'away' : Math.sign(prevPct) !== Math.sign(pct) ? 'crossed' : Math.abs(pct) < Math.abs(prevPct) ? 'approach' : 'away';
+  // volume vs the average candle: the forming candle projected to a full candle (from 15% in, so
+  // the first seconds don't exaggerate), or the candle that just closed — whichever is bigger
+  const avg = r.vols.length ? r.vols.reduce((a, b) => a + b, 0) / r.vols.length : 0;
+  const elapsed = Math.min(1, Math.max(0.15, (Date.now() - (r.forming)) / INTERVAL_MS[tf]));
+  const rvol = avg > 0 ? Math.max(r.liveVol / elapsed / avg, r.prevVol / avg) : 0;
+  return { ema, pct, prevPct, state, rvol };
 }
