@@ -70,3 +70,33 @@ export function pctColor(pct: number, cap: number) {
   if (Math.abs(pct) < cap * 0.006) return '#262c35';
   return mix('#1f2530', pct > 0 ? UP : DOWN, 0.28 + 0.72 * t);
 }
+
+/**
+ * Keep the biggest squares big but not overwhelming: no square gets more than a share of the map
+ * (55% with three squares or fewer, 30% otherwise), so the rest stay readable — while a square that was
+ * clearly bigger than the next stays at least 1.5× its size. Input sorted biggest first.
+ */
+export function capBiggest<T extends { value: number }>(items: T[]): T[] {
+  if (items.length < 2) return items;
+  const share = items.length <= 3 ? 0.55 : 0.3;
+  const out = items.map((x) => ({ ...x }));
+  const orig = items.map((x) => x.value);
+  // a few passes: capping the first can make the second the new giant
+  for (let pass = 0; pass < 4; pass++) {
+    let changed = false;
+    const total = out.reduce((a, b) => a + b.value, 0);
+    for (let i = 0; i < Math.min(4, out.length); i++) {
+      const max = (share / (1 - share)) * (total - out[i].value);
+      if (out[i].value > max * 1.0001) {
+        out[i].value = max;
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  // keep the order readable: what was 1.5× bigger (or more) still looks it
+  for (let i = Math.min(4, out.length - 1) - 1; i >= 0; i--) {
+    if (orig[i] >= orig[i + 1] * 1.5 && out[i].value < out[i + 1].value * 1.5) out[i].value = out[i + 1].value * 1.5;
+  }
+  return out.sort((a, b) => b.value - a.value);
+}

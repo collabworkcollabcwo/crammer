@@ -10,6 +10,7 @@ import { createStore, useStore } from '../lib/store';
 import { meta, useAllCoins, useMyCoins, type Coin, useStocks } from '../lib/symbols';
 import { DOWN, UP } from '../lib/theme';
 import { AssetDetail, cardRequest } from '../components/AssetCard';
+import { capBiggest } from '../lib/treemap';
 import { WindowFrame } from './WindowFrame';
 import { setWinProps, showChart, type Win } from './workspace';
 
@@ -414,7 +415,7 @@ function MarketMap({ w, h, view, tf, emaTf, emaMode, setHover, onFocus, limit, a
       floor = 0.08;
     }
     const top = Math.max(...coins.map(sizeOf), 0) || 1;
-    const items = coins.map((c) => ({ coin: c, value: Math.max(sizeOf(c), top * floor) })).sort((a, b) => b.value - a.value);
+    const items = capBiggest(coins.map((c) => ({ coin: c, value: Math.max(sizeOf(c), top * floor) })).sort((a, b) => b.value - a.value));
     return squarify(items, w, h - MAP_BAR);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [w, h, view, tf, emaTf, emaMode, slot, haveData, stocks.length, myCoins.join(','), crypto.length, Object.keys(supply).length > 0, progress.version, emaProgress.version, view === 'liqs' ? liqs.length : 0]);

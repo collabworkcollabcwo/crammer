@@ -6,7 +6,7 @@ import { market } from '../lib/market';
 import { marketCap, useSupply } from '../lib/mcap';
 import { NOT_MOVERS, topMovers } from '../lib/movers';
 import { useStore } from '../lib/store';
-import { pctColor, squarify } from '../lib/treemap';
+import { capBiggest, pctColor, squarify } from '../lib/treemap';
 import { useAllCoins, type Coin } from '../lib/symbols';
 import { Chips, tap, TfChips } from './shared';
 
@@ -64,7 +64,7 @@ export function MMap({ onOpen }: { onOpen: (c: Coin) => void }) {
       sizeOf = (c) => Math.pow(capOf(c), 0.45);
     }
     const top = Math.max(...coins.map(sizeOf), 0) || 1;
-    const items = coins.map((c) => ({ coin: c, value: Math.max(sizeOf(c), top * floor) })).sort((a, b) => b.value - a.value);
+    const items = capBiggest(coins.map((c) => ({ coin: c, value: Math.max(sizeOf(c), top * floor) })).sort((a, b) => b.value - a.value));
     return squarify(items, size.w, size.h);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [size.w, size.h, view, tf, slot, crypto.length, Object.keys(tickers).length > 0, Object.keys(supply).length > 0, progress.version]);
