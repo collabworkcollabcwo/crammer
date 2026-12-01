@@ -12,18 +12,29 @@ interface Props {
   title: ReactNode;
   toolbar?: ReactNode;
   children: ReactNode;
+  /** the window moves when dragged from anywhere in it, not only its title bar (a press that doesn't move stays a click) */
+  dragAnywhere?: boolean;
+  /** ✕ tucks the window into the top bar instead of closing it */
+  closeToBar?: boolean;
 }
 
 const SNAP = 10;
 
-export function WindowFrame({ win, focused, code, title, toolbar, children }: Props) {
+export function WindowFrame({ win, focused, code, title, toolbar, children, dragAnywhere, closeToBar }: Props) {
   const ref = useRef<HTMLDivElement>(null);
 
   /** Drag/resize with live DOM updates; commit to the store on release. */
-  const startGesture = (e: React.PointerEvent, mode: 'move' | Edge) => {
+  const startGesture = (e: React.PointerEvent, mode: 'move' | Edge, fromBody = false) => {
     if (e.button !== 0) return;
-    if (mode === 'move' && (e.target as HTMLElement).closest('button, input, select')) return;
-    e.preventDefault();
+    const target = e.target as HTMLElement;
+    if (fromBody) {
+      // text fields keep their own mouse, and so does a scrollbar
+      if (target.closest('input, select, textarea, [contenteditable]')) return;
+      if (target.scrollHeight > target.clientHeight && e.nativeEvent.offsetX >= target.clientWidth) return;
+    } else {
+      if (mode === 'move' && target.closest('button, input, select')) return;
+      e.preventDefault();
+    }
     focusWindow(win.id);
     if (win.max) {
       if (mode !== 'move') return;
@@ -44,7 +55,15 @@ export function WindowFrame({ win, focused, code, title, toolbar, children }: Pr
       el.classList.toggle('to-dock', on);
     };
 
+    // from the title bar it moves at once; from inside the window only once the mouse really moves
+    let started = !fromBody;
     const onMove = (ev: PointerEvent) => {
+      if (!started) {
+        if (Math.abs(ev.clientX - start.px) + Math.abs(ev.clientY - start.py) < 6) return;
+        started = true;
+        document.body.classList.add('dragging');
+        window.getSelection()?.removeAllRanges();
+      }
       if (mode === 'move') setDock(ev.clientY < wsTop);
       if (mode === 'move' && win.max && !restored) {
         if (Math.abs(ev.clientX - start.px) + Math.abs(ev.clientY - start.py) < 6) return;
@@ -89,6 +108,16 @@ export function WindowFrame({ win, focused, code, title, toolbar, children }: Pr
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       document.body.classList.remove('dragging');
+      if (!started) return; // just a click
+      if (fromBody) {
+        // the release mustn't also click the row it ended on
+        const stop = (ce: MouseEvent) => {
+          ce.stopPropagation();
+          ce.preventDefault();
+        };
+        window.addEventListener('click', stop, { capture: true, once: true });
+        setTimeout(() => window.removeEventListener('click', stop, { capture: true }), 0);
+      }
       if (toDock) {
         setDock(false); // it keeps its old place and size for when it comes back
         minimizeWindow(win.id);
@@ -97,7 +126,7 @@ export function WindowFrame({ win, focused, code, title, toolbar, children }: Pr
       if (win.max && !restored) return;
       updateWindow(win.id, { ...g, max: false });
     };
-    document.body.classList.add('dragging');
+    if (started) document.body.classList.add('dragging');
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
   };
@@ -135,11 +164,17 @@ export function WindowFrame({ win, focused, code, title, toolbar, children }: Pr
         <button className="win-btn" title={win.max ? 'Restore' : 'Maximize (double-click title)'} onClick={() => updateWindow(win.id, { max: !win.max })}>
           {win.max ? '❐' : '□'}
         </button>
-        <button className="win-btn close" title="Close" onClick={() => closeWithUndo(win.id)}>
+        <button
+          className="win-btn close"
+          title={closeToBar ? 'Put it in the top bar (click it there to bring it back)' : 'Close'}
+          onClick={() => (closeToBar ? minimizeWindow(win.id) : closeWithUndo(win.id))}
+        >
           ✕
         </button>
       </div>
-      <div className="win-body">{children}</div>
+      <div className={`win-body ${dragAnywhere ? 'drag-anywhere' : ''}`} onPointerDown={dragAnywhere ? (e) => startGesture(e, 'move', true) : undefined}>
+        {children}
+      </div>
       {!win.max && (
         <>
           <div className="rz rz-e" onPointerDown={(e) => startGesture(e, 'e')} />

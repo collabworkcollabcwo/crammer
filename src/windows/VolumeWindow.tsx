@@ -66,7 +66,7 @@ export function VolumeWindow({ win, focused }: { win: Win; focused: boolean }) {
   );
 
   return (
-    <WindowFrame win={win} focused={focused} code="VOL" title="Volume benchmark · good vs bad volume" toolbar={toolbar}>
+    <WindowFrame win={win} focused={focused} code="VOL" title="Volume benchmark · good vs bad volume" toolbar={toolbar} closeToBar>
       <div className="vb">
         {error && <div className="empty err">Couldn't load: {error}</div>}
         {!cards && !error && <div className="empty">Loading…</div>}

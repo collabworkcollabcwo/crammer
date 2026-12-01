@@ -78,7 +78,7 @@ export function LiquidationsWindow({ win, focused }: { win: Win; focused: boolea
   );
 
   return (
-    <WindowFrame win={win} focused={focused} code="LIQ" title={flip} toolbar={toolbar}>
+    <WindowFrame win={win} focused={focused} code="LIQ" title={flip} toolbar={toolbar} dragAnywhere closeToBar>
       {side === 'b' ? (
         <div className="empty flip-empty">Empty for now — this side gets its function later.</div>
       ) : (
