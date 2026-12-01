@@ -1,9 +1,11 @@
 /**
- * US stock market sessions on a chart (New York time, daylight saving handled):
- * premarket 04:00–09:30 and after-hours 16:00–20:00 are shaded, with a line at the 09:30 open and the
- * 16:00 close. Weekends get nothing. Exchange holidays aren't known, so a holiday still shows its bands.
+ * US stock market sessions on a chart (New York time, daylight saving handled): premarket 04:00–09:30
+ * and after-hours 16:00–20:00 faintly shaded, a line at the 09:30 open and the 16:00 close, and one live
+ * line at the stock's real price on the exchange right now (premarket / after-hours / regular).
+ * Weekends get nothing. Exchange holidays aren't known, so a holiday still shows its bands.
  */
 import type { IPrimitivePaneRenderer, IPrimitivePaneView, ISeriesApi, ISeriesPrimitive, ISeriesPrimitiveAxisView, SeriesAttachedParameter, SeriesType, Time } from 'lightweight-charts';
+import type { StockQuote } from './stockQuote';
 import { MONO } from './theme';
 
 type DrawTarget = Parameters<IPrimitivePaneRenderer['draw']>[0];
@@ -13,27 +15,14 @@ export interface SessionsHost {
   timeToX: (ms: number) => number | null;
   /** the loaded history, ms */
   range: () => { from: number; to: number } | null;
-  /** the loaded candles (time = open time, ms), oldest first */
-  candles: () => readonly { time: number; high: number; low: number; close: number }[];
   fmtPrice: (p: number) => string;
 }
 
-/** A price level drawn from `from` (ms) to the right edge, with its price on the price scale. */
-interface Level {
-  price: number;
-  from: number;
-  label: string;
-  color: string;
-  dashed: boolean;
-}
-
-const PM_COLOR = '#ffa028';
-const CLOSE_COLOR = '#5a8cff';
-
-const PRE = 'rgba(255, 160, 40, 0.08)';
-const POST = 'rgba(90, 140, 255, 0.09)';
-const OPEN_LINE = 'rgba(255, 160, 40, 0.55)';
-const CLOSE_LINE = 'rgba(90, 140, 255, 0.55)';
+const LIVE = '#ffa028';
+const SHADE = 'rgba(150, 160, 180, 0.05)';
+const EDGE = 'rgba(150, 160, 180, 0.35)';
+const TAG = 'rgba(150, 160, 180, 0.7)';
+const SESSION_NAME: Record<StockQuote['session'], string> = { pre: 'PREMARKET', post: 'AFTER-HOURS', 'post-closed': 'AFTER-HOURS CLOSE', regular: 'EXCHANGE' };
 const DAY = 86_400_000;
 
 const nyParts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', hour12: false, weekday: 'short' });
@@ -68,46 +57,13 @@ export function sessionsBetween(from: number, to: number): Session[] {
   return out;
 }
 
-/**
- * The latest premarket's high and low (04:00–09:30 New York, live while it is running) and the close
- * before it (16:00 the previous trading day) — the levels the open gaps from.
- */
-export function premarketLevels(candles: readonly { time: number; high: number; low: number; close: number }[], sessions: Session[]): Level[] {
-  if (!candles.length) return [];
-  const last = candles[candles.length - 1].time;
-  const idx = sessions.findLastIndex((s) => s.pre <= last);
-  if (idx < 0) return [];
-  const s = sessions[idx];
-  const out: Level[] = [];
-  let hi = -Infinity;
-  let lo = Infinity;
-  for (let i = candles.length - 1; i >= 0 && candles[i].time >= s.pre; i--) {
-    const c = candles[i];
-    if (c.time >= s.open) continue;
-    hi = Math.max(hi, c.high);
-    lo = Math.min(lo, c.low);
-  }
-  if (hi > -Infinity) {
-    out.push({ price: hi, from: s.pre, label: 'PM High', color: PM_COLOR, dashed: false });
-    out.push({ price: lo, from: s.pre, label: 'PM Low', color: PM_COLOR, dashed: false });
-  }
-  const prev = sessions[idx - 1];
-  if (prev && candles[0].time < prev.close) {
-    // the candle that was trading at 16:00
-    let j = candles.length - 1;
-    while (j > 0 && candles[j].time >= prev.close) j--;
-    out.push({ price: candles[j].close, from: prev.close, label: 'Prev close', color: CLOSE_COLOR, dashed: true });
-  }
-  return out;
-}
-
 export class SessionsPrimitive implements ISeriesPrimitive<Time> {
   private on = false;
   private request: (() => void) | null = null;
   private series: ISeriesApi<SeriesType> | null = null;
   private host: SessionsHost;
   private cache = { key: '', list: [] as Session[] };
-  private levels: Level[] = [];
+  private quote: StockQuote | null = null;
   constructor(host: SessionsHost) {
     this.host = host;
   }
@@ -133,22 +89,27 @@ export class SessionsPrimitive implements ISeriesPrimitive<Time> {
     return this.cache.list;
   }
 
-  updateAllViews() {
-    this.levels = this.on ? premarketLevels(this.host.candles(), this.sessions()) : [];
+  /** the real exchange price (refreshed every 30 s), or null */
+  setQuote(q: StockQuote | null) {
+    this.quote = q;
+    this.request?.();
   }
 
-  /** the levels' prices on the price scale, like the EMA labels */
+  /** its price on the price scale, like the EMA labels */
   priceAxisViews(): readonly ISeriesPrimitiveAxisView[] {
     const s = this.series;
-    if (!s) return [];
-    return this.levels.map((l) => ({
-      coordinate: () => s.priceToCoordinate(l.price) ?? -100,
-      text: () => this.host.fmtPrice(l.price),
-      textColor: () => '#000',
-      backColor: () => l.color,
-      visible: () => true,
-      tickVisible: () => true,
-    }));
+    const q = this.quote;
+    if (!s || !q || !this.on) return [];
+    return [
+      {
+        coordinate: () => s.priceToCoordinate(q.price) ?? -100,
+        text: () => this.host.fmtPrice(q.price),
+        textColor: () => '#000',
+        backColor: () => LIVE,
+        visible: () => true,
+        tickVisible: () => true,
+      },
+    ];
   }
 
   paneViews(): readonly IPrimitivePaneView[] {
@@ -190,43 +151,46 @@ export class SessionsPrimitive implements ISeriesPrimitive<Time> {
                 ctx.stroke();
               };
               for (const s of list) {
-                band(s.pre, s.open, PRE, 'PRE', OPEN_LINE);
-                band(s.close, s.post, POST, 'POST', CLOSE_LINE);
-                line(s.open, OPEN_LINE);
-                line(s.close, CLOSE_LINE);
+                band(s.pre, s.open, SHADE, 'PRE', TAG);
+                band(s.close, s.post, SHADE, 'POST', TAG);
+                line(s.open, EDGE);
+                line(s.close, EDGE);
               }
             });
           },
         }),
       },
       {
-        // the price levels go over the candles, like an EMA
+        // the live exchange price, over the candles like an EMA
         zOrder: () => 'normal',
         renderer: () => ({
           draw(target: DrawTarget) {
             const s = self.series;
-            if (!self.on || !s || !self.levels.length) return;
+            const q = self.quote;
+            if (!self.on || !s || !q) return;
+            const y = s.priceToCoordinate(q.price);
+            if (y == null) return;
             target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
               const W = mediaSize.width;
-              ctx.font = `600 10px ${MONO}`;
-              ctx.textBaseline = 'bottom';
-              for (const l of self.levels) {
-                const y = s.priceToCoordinate(l.price);
-                if (y == null) continue;
-                const x0 = Math.max(0, self.host.timeToX(l.from) ?? 0);
-                if (x0 >= W) continue;
-                const yy = Math.round(y) + 0.5;
-                ctx.strokeStyle = l.color;
-                ctx.lineWidth = 1.5;
-                ctx.setLineDash(l.dashed ? [6, 4] : []);
-                ctx.beginPath();
-                ctx.moveTo(x0, yy);
-                ctx.lineTo(W, yy);
-                ctx.stroke();
-                ctx.fillStyle = l.color;
-                ctx.fillText(`${l.label} ${self.host.fmtPrice(l.price)}`, x0 + 4, yy - 2);
-              }
+              const yy = Math.round(y) + 0.5;
+              ctx.strokeStyle = LIVE;
+              ctx.lineWidth = 1.5;
               ctx.setLineDash([]);
+              ctx.beginPath();
+              ctx.moveTo(0, yy);
+              ctx.lineTo(W, yy);
+              ctx.stroke();
+              const pct = isFinite(q.pct) ? ` ${q.pct >= 0 ? '+' : ''}${q.pct.toFixed(2)}%` : '';
+              const name = q.session === 'regular' ? q.exchange || SESSION_NAME.regular : SESSION_NAME[q.session];
+              const text = `${name} ${self.host.fmtPrice(q.price)}${pct}`;
+              ctx.font = `700 10px ${MONO}`;
+              const w = ctx.measureText(text).width + 10;
+              const x = 6; // left: the right side is where the EMA tags sit
+              ctx.fillStyle = LIVE;
+              ctx.fillRect(x, yy - 16, w, 14);
+              ctx.fillStyle = '#000';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(text, x + 5, yy - 9);
             });
           },
         }),

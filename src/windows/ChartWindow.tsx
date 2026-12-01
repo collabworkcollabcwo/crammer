@@ -19,6 +19,7 @@ import { AboutPanel } from '../components/AboutPanel';
 import { DrawStyleBar, DrawToolbar } from '../components/DrawToolbar';
 import { LiqLinesPrimitive } from '../lib/liqLines';
 import { SessionsPrimitive } from '../lib/sessions';
+import { watchStockQuote } from '../lib/stockQuote';
 import { useStore } from '../lib/store';
 import { LIQ_LINE_MIN, LIQ_LINES_ALL_MAX, liqOverlay } from '../lib/liqOverlay';
 import { market, useTicker, watchLive } from '../lib/market';
@@ -63,6 +64,16 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
   const sessionTf = INTERVAL_MS[interval] <= 3_600_000;
   const sessionsOn = !!win.props.sessions && sessionAsset && sessionTf;
   useEffect(() => sessionsRef.current?.setVisible(sessionsOn), [sessionsOn]);
+  // the stock's real price on its exchange (premarket / after-hours / regular), every 30 seconds
+  const quoteTicker = sessionsOn && coinMeta(coin).asset === 'stock' ? plainName(coin) : null;
+  useEffect(() => {
+    if (!quoteTicker) return;
+    const stop = watchStockQuote(quoteTicker, (q) => sessionsRef.current?.setQuote(q));
+    return () => {
+      stop();
+      sessionsRef.current?.setQuote(null);
+    };
+  }, [quoteTicker]);
   const coinButtons = myCoins.includes(coin) ? myCoins : [...myCoins, coin];
 
   const [searchOpen, setSearchOpen] = useState(false);
@@ -140,7 +151,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
       wickUpColor: UP,
       wickDownColor: DOWN,
     });
-    candles.priceScale().applyOptions({ scaleMargins: { top: 0.06, bottom: 0.26 } });
+    candles.priceScale().applyOptions({ scaleMargins: { top: 0.12, bottom: 0.26 } });
     const vol = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
     chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
     seriesRef.current = { candles, vol };
@@ -184,7 +195,6 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
         if (!cs.length) return null;
         return { from: cs[0].time, to: cs[cs.length - 1].time + INTERVAL_MS[intervalRef.current] * 40 };
       },
-      candles: () => dataRef.current.candles,
       fmtPrice: (p) => fmtPrice(coinRef.current, p),
     });
     candles.attachPrimitive(sessions);
@@ -800,7 +810,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
             onClick={() => setWinProps(win.id, { sessions: !win.props.sessions })}
             title={
               sessionTf
-                ? `Premarket ${win.props.sessions ? 'on' : 'off'} — lines at the premarket high and low and the previous close, with their prices; premarket (04:00–09:30 New York) shaded orange, after-hours (16:00–20:00) blue`
+                ? `Premarket ${win.props.sessions ? 'on' : 'off'} — a line at the stock's real price on its exchange right now (premarket, after-hours or regular; updated every 30 seconds), and the premarket (04:00–09:30 New York) and after-hours (16:00–20:00) hours faintly shaded`
                 : 'Premarket lines show on 1h candles and below'
             }
           >
