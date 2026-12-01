@@ -65,14 +65,17 @@ type Hover = { x: number; y: number; col: number; k: number; inProfile: boolean 
 /** what's on screen: candles c0..c1 (fractional) and prices p0..p1 */
 type View = { c0: number; c1: number; p0: number; p1: number };
 
-/** keep a view inside the data: at least ~12 candles and 3% of the prices, never past either end */
+/**
+ * Keep a view sensible: between ~12 candles and all of them, between 3% of the prices and all of them,
+ * and free to be dragged up to 40% past either end (into empty space, like a chart).
+ */
 function clampView(v: View, m: LiqMap): View {
   const cols = m.candles.length;
   const span = m.hi - m.lo;
   const w = Math.min(cols, Math.max(Math.min(12, cols), v.c1 - v.c0));
-  const c0 = Math.max(0, Math.min(cols - w, v.c0));
+  const c0 = Math.max(-0.4 * w, Math.min(cols - 0.6 * w, v.c0));
   const h = Math.min(span, Math.max(span * 0.03, v.p1 - v.p0));
-  const p0 = Math.max(m.lo, Math.min(m.hi - h, v.p0));
+  const p0 = Math.max(m.lo - 0.4 * h, Math.min(m.hi - 0.6 * h, v.p0));
   return { c0, c1: c0 + w, p0, p1: p0 + h };
 }
 
@@ -169,12 +172,24 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
     const off = offRef.current;
     if (!map || !V || !off) return;
     const span = map.hi - map.lo;
-    // the part of the image in view (rows count from the top = the highest price)
-    const sy = ((map.hi - V.p1) / span) * BUCKETS;
-    const sh = ((V.p1 - V.p0) / span) * BUCKETS;
-    // crisp: every price level a clean line, like an order book
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(off, V.c0, sy, V.c1 - V.c0, sh, 0, 0, plotW, plotH);
+    const cols = map.candles.length;
+    // the part of the image in view (rows count from the top = the highest price), cut to the image —
+    // past its edges (dragged into empty space) there is nothing to draw
+    const ty0 = ((map.hi - V.p1) / span) * BUCKETS;
+    const ty1 = ((map.hi - V.p0) / span) * BUCKETS;
+    const sx0 = Math.max(0, V.c0);
+    const sx1 = Math.min(cols, V.c1);
+    const sy0 = Math.max(0, ty0);
+    const sy1 = Math.min(BUCKETS, ty1);
+    if (sx1 > sx0 && sy1 > sy0) {
+      const dx0 = ((sx0 - V.c0) / (V.c1 - V.c0)) * plotW;
+      const dx1 = ((sx1 - V.c0) / (V.c1 - V.c0)) * plotW;
+      const dy0 = ((sy0 - ty0) / (ty1 - ty0)) * plotH;
+      const dy1 = ((sy1 - ty0) / (ty1 - ty0)) * plotH;
+      // crisp: every price level a clean line, like an order book
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(off, sx0, sy0, sx1 - sx0, sy1 - sy0, dx0, dy0, dx1 - dx0, dy1 - dy0);
+    }
     // a soft vignette at the top and bottom edges
     const g = ctx.createLinearGradient(0, 0, 0, plotH);
     g.addColorStop(0, 'rgba(5,7,11,0.55)');
@@ -508,8 +523,8 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
         ))}
       </div>
       {zoomed && (
-        <button className="lm-refresh" title="Show everything again (or double-click the map)" onClick={() => setView(null)}>
-          ⤢ Reset zoom
+        <button className="lm-refresh" title="Back to the full map (or double-click it)" onClick={() => setView(null)}>
+          ⤢ Reset view
         </button>
       )}
       <span className="lm-status">{loading && !map ? 'building…' : loading ? 'updating…' : ago != null ? (ago < 1 ? 'updated just now' : `updated ${ago}m ago`) : ''}</span>

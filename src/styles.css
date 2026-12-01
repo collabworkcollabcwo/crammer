@@ -2951,7 +2951,7 @@ b.mkt-regular {
   inset: 0;
   background: #05070b;
   overflow: hidden;
-  cursor: crosshair;
+  cursor: grab;
 }
 .lm.dragging {
   cursor: grabbing;
