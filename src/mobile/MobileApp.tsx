@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { fmtPct, fmtPrice } from '../lib/format';
 import { startMarket, useTicker } from '../lib/market';
 import { startSynthetic } from '../lib/synthetic';
@@ -9,6 +9,7 @@ import { MChart } from './MChart';
 import { MLiqs } from './MLiqs';
 import { MMap } from './MMap';
 import './mobile.css';
+import { pushBack } from './back';
 import { tap } from './shared';
 
 startMarket();
@@ -55,6 +56,24 @@ export default function MobileApp() {
   const t = useTicker(coin);
 
   useEffect(() => localStorage.setItem('term.m.tab', tab), [tab]);
+
+  // the back button goes to the previous tab (and from any tab back to Markets) before it leaves the app
+  const shown = useRef<Tab | null>(null);
+  const goingBack = useRef(false);
+  useEffect(() => {
+    const prev = shown.current;
+    shown.current = tab;
+    if (goingBack.current) {
+      goingBack.current = false;
+      return;
+    }
+    const to = prev ?? (tab !== 'markets' ? 'markets' : null);
+    if (!to || to === tab) return;
+    pushBack(() => {
+      goingBack.current = true;
+      setTab(to);
+    });
+  }, [tab]);
   useEffect(() => localStorage.setItem('term.m.coin', coin), [coin]);
   useEffect(() => {
     document.title = t ? `${t.chgPct >= 0 ? '▲' : '▼'} ${fmtPrice(coin, t.last)} ${coin} ${fmtPct(t.chgPct)}` : 'Crammer';

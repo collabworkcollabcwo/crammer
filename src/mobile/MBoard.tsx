@@ -4,6 +4,7 @@ import { market } from '../lib/market';
 import { useStore } from '../lib/store';
 import { meta, type Coin } from '../lib/symbols';
 import { DOWN, UP } from '../lib/theme';
+import { useBack } from './back';
 import { CoinSheet, Pct, tap } from './shared';
 
 const MAX = 4;
@@ -35,6 +36,7 @@ export function MBoard({ onOpen }: { onOpen: (c: Coin) => void }) {
   const [awake, setAwake] = useState(() => localStorage.getItem('term.m.awake') === '1');
   const [editing, setEditing] = useState(false);
   const [adding, setAdding] = useState(false);
+  useBack(editing, () => setEditing(false));
   const tickers = useStore(market, (s) => s.tickers);
 
   useEffect(() => localStorage.setItem(KEY, JSON.stringify(coins)), [coins]);

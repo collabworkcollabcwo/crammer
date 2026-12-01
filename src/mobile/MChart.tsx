@@ -10,6 +10,7 @@ import { INTERVAL_LABEL, INTERVALS, isSpotInterval, meta, pairParts, useMyCoins,
 import { alpha, BG, BORDER, DOWN, GRID, MONO, MUTED, toChartTime, UP } from '../lib/theme';
 import { LOOKBACK, VERDICT_INFO, verdictText, verdictTone, volumeStats, type VolStat } from '../lib/volume';
 import { reconnectingWs } from '../lib/ws';
+import { useBack } from './back';
 import { Chips, CoinSheet, Pct, Star, tap } from './shared';
 
 /*
@@ -589,6 +590,7 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
 /** The desktop "ƒx Indicators" search, as a full-screen sheet: same search, same results, same list of what's on the chart. */
 function IndicatorSheet({ active, onAdd, onRemove, onColor, onClose }: { active: IndSpec[]; onAdd: (t: IndType, p: number) => void; onRemove: (id: string) => void; onColor: (id: string, c: string) => void; onClose: () => void }) {
   const [q, setQ] = useState('');
+  useBack(true, onClose);
   const results = searchIndicators(q);
   return (
     <div className="m-sheet">

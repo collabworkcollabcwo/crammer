@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { useBack } from './back';
 import { CHANGE_TF_LABEL, CHANGE_TFS, type ChangeTf } from '../lib/changes';
 import { arrow, fmtPct, fmtPrice, fmtUsd } from '../lib/format';
 import { market } from '../lib/market';
@@ -76,6 +77,7 @@ export function CoinSheet({ onPick, onClose }: { onPick: (c: Coin) => void; onCl
   const all = useSearchable();
   const tickers = useStore(market, (s) => s.tickers);
   const supply = useSupply();
+  useBack(true, onClose);
 
   const results = useMemo(() => {
     const query = q.trim().toUpperCase();
