@@ -69,6 +69,14 @@ export function buildMenu(coin: Coin | undefined, winId: string | undefined, at?
     if (coin && cardTarget) items.push({ label: `Open card — what ${c} is`, onClick: () => requestCard(cardTarget, coin) });
     items.push({ label: `Open ${c} in a new chart`, onClick: () => openWindow('chart', { coin: c, interval: (win?.kind === 'chart' && win.props.interval) || '1h', indicators: win?.kind === 'chart' ? win.props.indicators : undefined }, undefined, true) });
     if (coin) items.push({ label: `Show ${c} on the current chart`, onClick: () => showChart(c) });
+    items.push({
+      label: `Open ${c} in a new browser tab ↗`,
+      onClick: () => {
+        const tf = win?.kind === 'chart' ? win.props.interval : undefined;
+        const q = new URLSearchParams({ coin: c, ...(tf ? { tf } : {}) });
+        window.open(`${location.origin}${location.pathname}?${q}`, '_blank', 'noopener');
+      },
+    });
     if (!isPair(c)) items.push({ label: mine ? `Remove ${c} from my coins` : `Add ${c} to my coins`, disabled: mine && getMyCoins().length <= 1, onClick: () => (mine ? removeMyCoin(c) : addMyCoin(c)) });
   }
 

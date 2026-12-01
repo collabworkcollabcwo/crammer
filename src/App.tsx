@@ -9,7 +9,7 @@ import { useNow } from './lib/hooks';
 import { liqTotals, market, startMarket, useTicker } from './lib/market';
 import { orderStore, useReorder } from './lib/reorder';
 import { useStore } from './lib/store';
-import type { Coin } from './lib/symbols';
+import { INTERVALS, type Coin, type Interval } from './lib/symbols';
 import { ChartWindow } from './windows/ChartWindow';
 import { execute } from './windows/commands';
 import { buildMenu, doRedo, doUndo, handleShortcut } from './windows/menu';
@@ -20,7 +20,7 @@ import { HyperliquidWindow } from './windows/HyperliquidWindow';
 import { LiquidationsWindow } from './windows/LiquidationsWindow';
 import { VolumeWindow } from './windows/VolumeWindow';
 import { WatchlistWindow } from './windows/WatchlistWindow';
-import { restoreWorkspace, setArea, workspace, type Win, type WinKind } from './windows/workspace';
+import { restoreWorkspace, setArea, showChart, workspace, type Win, type WinKind } from './windows/workspace';
 
 startMarket();
 startSynthetic();
@@ -241,6 +241,21 @@ function TabTitle() {
   return null;
 }
 
+/**
+ * Opened from "Open … in a new browser tab" (?coin=SOL&tf=15m): that coin goes on the chart. Read once when
+ * the page loads, then the address bar is tidied.
+ */
+const LINKED = (() => {
+  const q = new URLSearchParams(location.search);
+  const coin = q.get('coin');
+  if (!coin) return null;
+  const tf = q.get('tf') as Interval | null;
+  q.delete('coin');
+  q.delete('tf');
+  window.history.replaceState(window.history.state, '', `${location.pathname}${q.size ? `?${q}` : ''}`);
+  return { coin: coin as Coin, tf: tf && INTERVALS.includes(tf) ? tf : undefined };
+})();
+
 function Workspace() {
   const ref = useRef<HTMLDivElement>(null);
   const { wins, focused } = useStore(workspace, (s) => s);
@@ -250,6 +265,7 @@ function Workspace() {
     const r = el.getBoundingClientRect();
     setArea(r.width, r.height);
     restoreWorkspace();
+    if (LINKED) showChart(LINKED.coin, LINKED.tf);
     const ro = new ResizeObserver(([e]) => setArea(e.contentRect.width, e.contentRect.height));
     ro.observe(el);
     return () => ro.disconnect();
