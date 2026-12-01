@@ -107,8 +107,9 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
       crosshair: { mode: CrosshairMode.Normal, vertLine: { color: '#3a4350', labelBackgroundColor: '#2a313b' }, horzLine: { color: '#3a4350', labelBackgroundColor: '#2a313b' } },
       rightPriceScale: { borderColor: BORDER },
       timeScale: { borderColor: BORDER, timeVisible: true, secondsVisible: false, rightOffset: 4 },
-      // a vertical drag scrolls the page; horizontal pans the chart; pinch zooms
-      handleScroll: { vertTouchDrag: false, horzTouchDrag: true, pressedMouseMove: true, mouseWheel: true },
+      // drag sideways = older / newer candles, drag up or down = move the chart up or down (like
+      // TradingView: that turns auto-fit off; ⤢ or a double tap on the price scale turns it back on); pinch zooms
+      handleScroll: { vertTouchDrag: true, horzTouchDrag: true, pressedMouseMove: true, mouseWheel: true },
       handleScale: { pinch: true, axisPressedMouseMove: true, mouseWheel: true },
       kineticScroll: { touch: true, mouse: false },
     });
@@ -154,7 +155,63 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
       }
     };
 
+    /*
+     * Up / down drags. The chart library ignores them while the price range fits itself to the candles,
+     * so a drag that is mostly vertical takes the range over: auto-fit off, then the range follows the finger.
+     */
+    const host = el.current!;
+    let drag: { x: number; y: number; mode: 'wait' | 'vert' | 'horz'; range: { from: number; to: number } | null; perPx: number } | null = null;
+    const onStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) {
+        drag = null; // pinch: the library's
+        return;
+      }
+      const t = e.touches[0];
+      const r = host.getBoundingClientRect();
+      // the price scale keeps its own drag (stretch), and indicator panes below don't move the candles
+      const onScale = t.clientX > r.right - candles.priceScale().width();
+      const inCandles = t.clientY - r.top < (chart.panes()[0]?.getHeight() ?? r.height);
+      drag = onScale || !inCandles ? null : { x: t.clientX, y: t.clientY, mode: 'wait', range: null, perPx: 0 };
+    };
+    const onMove = (e: TouchEvent) => {
+      if (!drag || e.touches.length !== 1) return;
+      const dx = e.touches[0].clientX - drag.x;
+      const dy = e.touches[0].clientY - drag.y;
+      if (drag.mode === 'wait') {
+        if (Math.hypot(dx, dy) < 8) return;
+        drag.mode = Math.abs(dy) > Math.abs(dx) ? 'vert' : 'horz';
+        if (drag.mode === 'vert') {
+          const ps = candles.priceScale();
+          const a = candles.coordinateToPrice(0);
+          const b = candles.coordinateToPrice(100);
+          drag.range = ps.getVisibleRange();
+          if (a == null || b == null || !drag.range) {
+            drag = null;
+            return;
+          }
+          drag.perPx = (a - b) / 100;
+          ps.setAutoScale(false);
+          ps.setVisibleRange(drag.range); // keep the view exactly where it was
+        }
+      }
+      if (drag.mode !== 'vert' || !drag.range) return;
+      e.stopPropagation(); // the library mustn't also slide the candles sideways
+      const shift = dy * drag.perPx;
+      candles.priceScale().setVisibleRange({ from: drag.range.from + shift, to: drag.range.to + shift });
+    };
+    const onEnd = () => {
+      drag = null;
+    };
+    host.addEventListener('touchstart', onStart, { capture: true, passive: true });
+    host.addEventListener('touchmove', onMove, { capture: true, passive: true });
+    host.addEventListener('touchend', onEnd, { capture: true });
+    host.addEventListener('touchcancel', onEnd, { capture: true });
+
     return () => {
+      host.removeEventListener('touchstart', onStart, { capture: true });
+      host.removeEventListener('touchmove', onMove, { capture: true });
+      host.removeEventListener('touchend', onEnd, { capture: true });
+      host.removeEventListener('touchcancel', onEnd, { capture: true });
       chart.remove();
       chartRef.current = null;
       seriesRef.current = null;

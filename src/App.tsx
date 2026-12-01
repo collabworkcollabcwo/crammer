@@ -15,7 +15,7 @@ import { addMyCoin, removeMyCoin, useMyCoins, type Coin } from './lib/symbols';
 import { ChartWindow } from './windows/ChartWindow';
 import { execute } from './windows/commands';
 import { buildMenu, doRedo, doUndo, handleShortcut } from './windows/menu';
-import { closeWindow, focusWindow, history, KIND_LABEL } from './windows/workspace';
+import { focusWindow, history, KIND_LABEL } from './windows/workspace';
 import { fullMap, FullScreenMap, HeatmapWindow, toggleFullMap } from './windows/HeatmapWindow';
 import { HelpWindow } from './windows/HelpWindow';
 import { HyperliquidWindow } from './windows/HyperliquidWindow';
@@ -141,7 +141,7 @@ function DockChip({ win, dragging, onDown, swallowClick }: { win: Win; dragging:
       onPointerDown={onDown}
       onClickCapture={swallowClick}
       onClick={() => focusWindow(win.id)}
-      title={`${KIND_LABEL[win.kind]} (minimized) — click to bring it back, drag to move it`}
+      title={`${KIND_LABEL[win.kind]} (minimized) — click it or its ✕ to put it back on the screen; drag to move it`}
     >
       {name}
       {win.kind === 'chart' && t && <small className={dirClass(t.chgPct)}>{fmtPct(t.chgPct)}</small>}
@@ -151,11 +151,11 @@ function DockChip({ win, dragging, onDown, swallowClick }: { win: Win; dragging:
         </small>
       )}
       <i
-        title="Close it"
+        title="Put it back on the screen"
         onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => {
           e.stopPropagation();
-          closeWindow(win.id);
+          focusWindow(win.id); // un-minimizes it, in its old place and size
         }}
       >
         ✕
