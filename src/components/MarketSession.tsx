@@ -5,11 +5,12 @@ import { marketPhase, type MarketPhase } from '../lib/sessions';
 
 const SHORT: Record<MarketPhase, string> = { pre: 'PRE', regular: 'MKT', post: 'AH', closed: 'CLOSED' };
 
-const ROWS: { phase: MarketPhase; name: string; what: string }[] = [
-  { phase: 'pre', name: 'Premarket', what: 'Early trading before the open. Thin volume, so prices jump on news.' },
-  { phase: 'regular', name: 'Regular hours', what: 'The main session, where most of the day’s volume trades.' },
-  { phase: 'post', name: 'After-hours', what: 'Trading after the close. Earnings often come out here.' },
-  { phase: 'closed', name: 'Closed', what: 'Overnight and weekends: no exchange trading. The line keeps the last after-hours price.' },
+const NAME: Record<MarketPhase, string> = { pre: 'Premarket session', regular: 'Regular session (market open)', post: 'After-hours session', closed: 'Market closed' };
+const ROWS: { phase: MarketPhase; name: string }[] = [
+  { phase: 'pre', name: 'Premarket' },
+  { phase: 'regular', name: 'Regular' },
+  { phase: 'post', name: 'After-hours' },
+  { phase: 'closed', name: 'Closed' },
 ];
 
 const hm = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
@@ -47,31 +48,22 @@ export function MarketSessionButton({ on, onToggle, tfOk }: { on: boolean; onTog
       {hover &&
         createPortal(
         <div className="mkt-card" style={pos}>
-          <div className="mkt-card-head">
-            US stock market · now <b className={`mkt-${phase}`}>{ROWS.find((r) => r.phase === phase)!.name}</b>
+          <div className={`mkt-now mkt-${phase}`}>{NAME[phase]}</div>
+          <div className="mkt-sub">
+            {phase === 'pre' && <>open now · regular session starts {hm(s.open)}</>}
+            {phase === 'regular' && <>open now · closes {hm(s.close)}</>}
+            {phase === 'post' && <>open now · ends {hm(s.post)}</>}
+            {phase === 'closed' && <>premarket opens {when(s.pre)}</>}
           </div>
           {ROWS.map((r) => (
             <div key={r.phase} className={`mkt-row ${r.phase === phase ? 'now' : ''}`}>
               <span className={`mkt-tag mkt-${r.phase}`}>{SHORT[r.phase]}</span>
-              <div>
-                <div className="mkt-row-top">
-                  <b>{r.name}</b>
-                  <span>{range[r.phase]}</span>
-                  {r.phase === phase && <i>● now</i>}
-                </div>
-                <div className="mkt-what">{r.what}</div>
-              </div>
+              <b>{r.name}</b>
+              <span className="mkt-time">{range[r.phase]}</span>
+              {r.phase === phase && <i>● now</i>}
             </div>
           ))}
-          <div className="mkt-foot">
-            {phase === 'closed' && (
-              <div>
-                Opens <b>{when(s.pre)}</b> (premarket)
-              </div>
-            )}
-            <div>Times are your time ({zone}). Weekends closed; US holidays aren’t marked.</div>
-            <div>{tfOk ? `Click: live exchange-price line ${on ? 'off' : 'on'} (updates every 30 s)` : 'The price line shows on 1h candles and below.'}</div>
-          </div>
+          <div className="mkt-foot">your time · {zone}</div>
         </div>,
           document.body,
         )}
