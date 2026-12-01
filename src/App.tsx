@@ -1,17 +1,15 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
-import { CoinSearch } from './components/CoinSearch';
 import { CommandBar } from './components/CommandBar';
 import { ContextMenu, openMenu, Toast } from './components/ContextMenu';
 import { getPriceSource, onPriceSource, setPriceSource } from './lib/binance';
 import { ensureChanges } from './lib/changes';
 import { startSynthetic } from './lib/synthetic';
-import { arrow, dirClass, fmtPct, fmtPrice, fmtUsd } from './lib/format';
+import { dirClass, fmtPct, fmtPrice, fmtUsd } from './lib/format';
 import { useNow } from './lib/hooks';
 import { liqTotals, market, startMarket, useTicker } from './lib/market';
-import { marketCap, useSupply } from './lib/mcap';
 import { orderStore, useReorder } from './lib/reorder';
 import { useStore } from './lib/store';
-import { addMyCoin, removeMyCoin, useMyCoins, type Coin } from './lib/symbols';
+import type { Coin } from './lib/symbols';
 import { ChartWindow } from './windows/ChartWindow';
 import { execute } from './windows/commands';
 import { buildMenu, doRedo, doUndo, handleShortcut } from './windows/menu';
@@ -22,7 +20,7 @@ import { HyperliquidWindow } from './windows/HyperliquidWindow';
 import { LiquidationsWindow } from './windows/LiquidationsWindow';
 import { VolumeWindow } from './windows/VolumeWindow';
 import { WatchlistWindow } from './windows/WatchlistWindow';
-import { restoreWorkspace, showChart, setArea, workspace, type Win, type WinKind } from './windows/workspace';
+import { restoreWorkspace, setArea, workspace, type Win, type WinKind } from './windows/workspace';
 
 startMarket();
 startSynthetic();
@@ -39,66 +37,6 @@ const RENDER: Record<WinKind, (p: { win: Win; focused: boolean }) => ReactElemen
   help: HelpWindow,
 };
 
-function TickerStrip() {
-  const tickers = useStore(market, (s) => s.tickers);
-  const myCoins = useMyCoins();
-  const [adding, setAdding] = useState(false);
-  const supply = useSupply();
-  const compact = myCoins.length > 3;
-  return (
-    <div className="strip">
-      {myCoins.map((coin) => {
-        const t = tickers[coin];
-        const d = dirClass(t?.chgPct);
-        const mc = marketCap(supply, coin, t?.last);
-        return (
-          <div key={coin} data-coin={coin} className={`strip-item bg-${d} ${compact ? 'compact' : ''}`} onClick={(e) => showChart(coin, undefined, e.shiftKey)} title={`Show ${coin} on the chart (shift-click: new window)`}>
-            <span className="strip-coin">{coin}</span>
-            <span key={t?.ts} className={`strip-px ${t?.tick === 1 ? 'tick-up' : t?.tick === -1 ? 'tick-down' : ''}`}>
-              {fmtPrice(coin, t?.last)}
-            </span>
-            <span className={`strip-chg ${d}`}>
-              {arrow(t?.chgPct)} {fmtPct(t?.chgPct)}
-            </span>
-            {mc != null && (
-              <span className="strip-mc" title="Market cap">
-                MC {fmtUsd(mc)}
-              </span>
-            )}
-            {myCoins.length > 1 && (
-              <button
-                className="strip-x"
-                title={`Remove ${coin} from the bar`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  removeMyCoin(coin);
-                }}
-              >
-                ✕
-              </button>
-            )}
-          </div>
-        );
-      })}
-      <div className="strip-add-wrap">
-        <button className={`strip-add ${adding ? 'on' : ''}`} onClick={() => setAdding((v) => !v)} title="Search and add a coin">
-          ⌕ Add coin
-        </button>
-        {adding && (
-          <CoinSearch
-            className="strip-pop"
-            active={myCoins}
-            onPick={(c) => {
-              addMyCoin(c);
-              setAdding(false);
-            }}
-            onClose={() => setAdding(false)}
-          />
-        )}
-      </div>
-    </div>
-  );
-}
 
 const LAUNCH: { label: string; cmd: string; title: string }[] = [
   { label: 'Chart', cmd: 'BTC G', title: 'BTC chart (or type ETH / SOL)' },
@@ -246,8 +184,8 @@ function Launch() {
   );
 }
 
-type Section = 'strip' | 'liq' | 'undo' | 'src' | 'maps' | 'launch';
-const sectionOrder = orderStore('term.topbar.v1', ['strip', 'liq', 'undo', 'src', 'maps', 'launch'] satisfies Section[]);
+type Section = 'liq' | 'undo' | 'src' | 'maps' | 'launch';
+const sectionOrder = orderStore('term.topbar.v1', ['liq', 'undo', 'src', 'maps', 'launch'] satisfies Section[]);
 
 function TopBar() {
   const now = useNow(1000);
@@ -257,7 +195,6 @@ function TopBar() {
   const up = Object.values(conn).filter(Boolean).length;
   const secs = useReorder(sectionOrder, 'sec');
   const SECTION: Record<Section, ReactElement> = {
-    strip: <TickerStrip />,
     liq: (
       <div className="top-liq" title="All liquidations, last hour (BTC+ETH+SOL)">
         <span className="muted">LIQ 1H</span> <span className="down">L {fmtUsd(h1.long)}</span> <span className="up">S {fmtUsd(h1.short)}</span>
