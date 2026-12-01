@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { CommandBar } from './components/CommandBar';
 import { ContextMenu, openMenu, Toast } from './components/ContextMenu';
+import { UpdateBanner } from './components/UpdateBanner';
 import { getPriceSource, onPriceSource, setPriceSource } from './lib/binance';
 import { ensureChanges } from './lib/changes';
 import { startSynthetic } from './lib/synthetic';
@@ -13,7 +14,7 @@ import { INTERVALS, type Coin, type Interval } from './lib/symbols';
 import { ChartWindow } from './windows/ChartWindow';
 import { execute } from './windows/commands';
 import { buildMenu, doRedo, doUndo, handleShortcut } from './windows/menu';
-import { focusWindow, history, KIND_LABEL } from './windows/workspace';
+import { activeChart, focusWindow, history, KIND_LABEL, updateWindow } from './windows/workspace';
 import { fullMap, FullScreenMap, HeatmapWindow, toggleFullMap } from './windows/HeatmapWindow';
 import { HelpWindow } from './windows/HelpWindow';
 import { HyperliquidWindow } from './windows/HyperliquidWindow';
@@ -40,18 +41,37 @@ const RENDER: Record<WinKind, (p: { win: Win; focused: boolean }) => ReactElemen
 };
 
 
-const LAUNCH: { label: string; cmd: string; title: string }[] = [
-  { label: 'Chart', cmd: 'BTC G', title: 'BTC chart (or type ETH / SOL)' },
-  { label: 'Heatmap', cmd: 'HM', title: 'Volume & liquidation heatmap' },
-  { label: 'Volume', cmd: 'VOL', title: 'Good vs bad volume benchmark' },
-  { label: 'Liqs', cmd: 'LIQ', title: 'Live liquidations' },
-  { label: 'Liq map', cmd: 'LM', title: 'Liquidation heatmap: where leverage would get liquidated' },
-  { label: 'Watch', cmd: 'W', title: 'Watchlist' },
-  { label: 'Hyperliquid', cmd: 'HL', title: 'Hyperliquid' },
+const LAUNCH: { label: string; cmd: string; title: string; kind?: WinKind }[] = [
+  { label: 'Chart', cmd: 'BTC G', title: 'Chart', kind: 'chart' },
+  { label: 'Heatmap', cmd: 'HM', title: 'Heatmap: gainers, losers, volume, top coins, stocks', kind: 'heatmap' },
+  { label: 'Volume', cmd: 'VOL', title: 'Good vs bad volume benchmark', kind: 'vol' },
+  { label: 'Liqs', cmd: 'LIQ', title: 'Live liquidations', kind: 'liq' },
+  { label: 'Liq heatmap', cmd: 'LM', title: 'Liquidation heatmap: where leverage would get liquidated', kind: 'liqmap' },
+  { label: 'Watch', cmd: 'W', title: 'Watchlist', kind: 'watch' },
+  { label: 'Hyperliquid', cmd: 'HL', title: 'Hyperliquid', kind: 'hl' },
   { label: 'Tile', cmd: 'TILE', title: 'Arrange windows in a grid' },
   { label: 'Reset', cmd: 'RESET', title: 'Default layout' },
   { label: '?', cmd: 'HELP', title: 'Help' },
 ];
+
+/**
+ * A window button in the top bar: the window fills the whole screen (opening it if needed, bringing
+ * it back from the top bar if it was tucked there). Pressed again while it fills the screen, it goes
+ * back to its own spot.
+ */
+function openFull(b: (typeof LAUNCH)[number]) {
+  if (!b.kind) return execute(b.cmd);
+  const s = workspace.get();
+  const cur = b.kind === 'chart' ? activeChart() : s.wins.find((w) => w.kind === b.kind);
+  if (cur && cur.max && !cur.min && s.focused === cur.id) {
+    updateWindow(cur.id, { max: false });
+    return;
+  }
+  if (cur) focusWindow(cur.id);
+  else execute(b.cmd);
+  const id = cur?.id ?? workspace.get().focused;
+  if (id) updateWindow(id, { max: true });
+}
 
 /** Always-visible undo / redo for window changes (closing, moving, resizing, retargeting…). */
 function UndoRedo() {
@@ -175,8 +195,8 @@ function Launch() {
             className={dragging === cmd ? 'dragging' : ''}
             onPointerDown={onDown(cmd)}
             onClickCapture={swallowClick}
-            onClick={() => execute(b.cmd)}
-            title={`${b.title}  —  ${b.cmd}\nDrag to move it`}
+            onClick={() => openFull(b)}
+            title={b.kind ? `${b.title}\nClick: full screen · click again: back · drag to move the button` : `${b.title}  —  ${b.cmd}\nDrag to move it`}
           >
             {b.label}
           </button>
@@ -322,6 +342,7 @@ export default function App() {
       <CommandBar />
       <Workspace />
       <ContextMenu />
+      <UpdateBanner />
       <Toast />
     </div>
   );

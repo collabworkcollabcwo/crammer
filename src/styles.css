@@ -3118,3 +3118,51 @@ b.mkt-regular {
     transform: rotate(360deg);
   }
 }
+
+/* a window whose button was pressed while it was already open */
+.win.flash {
+  animation: win-flash 0.85s ease-out;
+}
+@keyframes win-flash {
+  0% {
+    box-shadow: 0 0 0 2px var(--accent), 0 0 28px rgba(255, 160, 40, 0.55);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(255, 160, 40, 0);
+  }
+}
+
+/* "new version is ready" — one click reloads */
+.update-banner {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 20000;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px 9px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 160, 40, 0.45);
+  background: rgba(14, 18, 27, 0.92);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+  color: #e9eef5;
+  font: 600 12px var(--mono, monospace);
+  cursor: pointer;
+}
+.update-banner b {
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: #ffa028;
+  color: #000;
+}
+.update-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ffa028;
+  box-shadow: 0 0 0 4px rgba(255, 160, 40, 0.18);
+}

@@ -1,7 +1,8 @@
-import { useRef, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
+import { useStore } from '../lib/store';
 import { openMenu } from '../components/ContextMenu';
 import { buildMenu, closeWithUndo } from './menu';
-import { focusWindow, getArea, isNatural, KIND_LABEL, minimizeWindow, minSize, resetWindow, updateWindow, type Win } from './workspace';
+import { focusWindow, getArea, isNatural, KIND_LABEL, minimizeWindow, minSize, resetWindow, updateWindow, windowFlash, type Win } from './workspace';
 
 type Edge = 'e' | 's' | 'se' | 'w' | 'sw';
 
@@ -22,6 +23,17 @@ const SNAP = 10;
 
 export function WindowFrame({ win, focused, code, title, toolbar, children, dragAnywhere, closeToBar }: Props) {
   const ref = useRef<HTMLDivElement>(null);
+  // its button was pressed while it was already open: glow for a moment
+  const flash = useStore(windowFlash, (s) => (s.id === win.id ? s.n : 0));
+  useEffect(() => {
+    const el = ref.current;
+    if (!flash || !el) return;
+    el.classList.remove('flash');
+    void el.offsetWidth; // restart the animation
+    el.classList.add('flash');
+    const t = setTimeout(() => el.classList.remove('flash'), 900);
+    return () => clearTimeout(t);
+  }, [flash]);
 
   /** Drag/resize with live DOM updates; commit to the store on release. */
   const startGesture = (e: React.PointerEvent, mode: 'move' | Edge, fromBody = false) => {

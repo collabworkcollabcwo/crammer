@@ -9,6 +9,7 @@ import { MChart } from './MChart';
 import { MLiqs } from './MLiqs';
 import { MMap } from './MMap';
 import './mobile.css';
+import { UpdateBanner } from '../components/UpdateBanner';
 import { pushBack } from './back';
 import { tap } from './shared';
 
@@ -82,6 +83,7 @@ export default function MobileApp() {
 
   return (
     <div className="m-app">
+      <UpdateBanner />
       <main className="m-screen">
         {tab === 'markets' && <Markets onOpen={open} />}
         {tab === 'chart' && <MChart coin={coin} onCoin={setCoin} />}

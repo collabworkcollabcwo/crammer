@@ -236,6 +236,7 @@ export function openWindow(kind: WinKind, props: WinProps = {}, geom?: Partial<P
     if (existing) {
       if (props.tab || props.coin) updateWindow(existing.id, { props: { ...existing.props, ...props } });
       focusWindow(existing.id);
+      flashWindow(existing.id);
       return existing.id;
     }
   } else {
@@ -386,6 +387,10 @@ export function focusWindow(id: string) {
     return { focused: id, z, wins: s.wins.map((w) => (w.id === id ? { ...w, z, min: false } : w)) };
   });
 }
+
+/** a short glow on a window that was already open, so pressing its button visibly does something */
+export const windowFlash = createStore<{ id: string | null; n: number }>({ id: null, n: 0 });
+export const flashWindow = (id: string) => windowFlash.set((s) => ({ id, n: s.n + 1 }));
 
 /** Tuck a window into the top bar; it keeps its place and size for when it comes back. */
 export function minimizeWindow(id: string) {

@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
+import { watchForUpdates } from './lib/update';
 
 /**
  * Phones get their own app (src/mobile); everything else gets the desktop terminal, unchanged.
@@ -28,3 +29,6 @@ const root = createRoot(document.getElementById('root')!);
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`, { updateViaCache: 'none' }).then((reg) => reg.update()).catch(() => {}));
 }
+
+// a tab left open notices when a newer version goes live and offers a reload
+watchForUpdates();
