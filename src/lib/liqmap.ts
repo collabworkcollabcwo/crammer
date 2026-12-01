@@ -203,12 +203,7 @@ export async function buildLiqMap(coin: Coin, range: LiqRange): Promise<LiqMap> 
 
   for (let i = 0; i < candles.length; i++) {
     const c = candles[i];
-    // 1) price traded through these levels during the candle: those positions are liquidated
-    const a = Math.max(0, Math.ceil(bucketOf(c.low)));
-    const b = Math.min(BUCKETS - 1, Math.floor(bucketOf(c.high)));
-    for (let k = a; k <= b; k++) active[k] = 0;
-
-    // 2) the change in open interest during this candle, in coins (summed over the venues that have both ends)
+    // 1) the change in open interest during this candle, in coins (summed over the venues that have both ends)
     let dQty = 0;
     let prevQty = 0;
     for (const m of [bin, byb]) {
@@ -232,11 +227,18 @@ export async function buildLiqMap(coin: Coin, range: LiqRange): Promise<LiqMap> 
       for (let k = 0; k < BUCKETS; k++) active[k] *= keep;
     }
 
-    // 3) remember this moment, softened a touch across neighbouring prices
+    // 2) price traded through these levels during the candle: those positions are liquidated — including
+    //    any opened in this same candle whose level the candle already reached
+    const a = Math.max(0, Math.ceil(bucketOf(c.low)));
+    const b = Math.min(BUCKETS - 1, Math.floor(bucketOf(c.high)));
+    for (let k = a; k <= b; k++) active[k] = 0;
+
+    // 3) remember this moment, softened a touch across neighbouring prices — but never inside the
+    //    candle's own range, so a candle never sits on a band it has already gone through
     if (i >= firstShown) {
       const col = (i - firstShown) * BUCKETS;
       for (let k = 0; k < BUCKETS; k++) {
-        cells[col + k] = (active[k] * 4 + (active[k - 1] ?? 0) + (active[k + 1] ?? 0)) / 6;
+        cells[col + k] = k >= a && k <= b ? 0 : (active[k] * 4 + (active[k - 1] ?? 0) + (active[k + 1] ?? 0)) / 6;
       }
     }
   }

@@ -245,10 +245,11 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
     // the price now
     if (price) {
       const y = Math.round(yOf(price)) + 0.5;
-      ctx.strokeStyle = 'rgba(47,123,255,0.85)';
+      // a short marker from the latest candle to the tag, not a line through the whole map
+      ctx.strokeStyle = 'rgba(47,123,255,0.9)';
       ctx.setLineDash([2, 3]);
       ctx.beginPath();
-      ctx.moveTo(0, y);
+      ctx.moveTo(xOf(cols - 1) + bodyW, y);
       ctx.lineTo(plotW + 4, y);
       ctx.stroke();
       ctx.setLineDash([]);
