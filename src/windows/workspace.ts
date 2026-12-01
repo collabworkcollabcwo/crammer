@@ -415,6 +415,18 @@ export function showChart(coin: Coin, interval?: Interval, newWindow = false) {
   return target.id;
 }
 
+/**
+ * Put a coin on the current chart without bringing that window to the front (so whatever was clicked —
+ * a heatmap card — stays in view). With no chart open, a chart window opens.
+ */
+export function retargetChart(coin: Coin) {
+  const target = activeChart();
+  if (!target) return openWindow('chart', { coin, interval: '1h' });
+  if (target.props.coin !== coin) setWinProps(target.id, { coin });
+  if (target.min) updateWindow(target.id, { min: false });
+  return target.id;
+}
+
 /** The focused chart, or else the most recently focused chart. */
 export function activeChart(coin?: Coin): Win | undefined {
   const s = workspace.get();

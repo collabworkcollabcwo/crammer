@@ -6,7 +6,7 @@ import { marketCap, useSupply } from '../lib/mcap';
 import { createStore, useStore } from '../lib/store';
 import { pctColor } from '../lib/treemap';
 import { addMyCoin, ASSET_LABEL, meta, plainName, removeMyCoin, useMyCoins, type Coin } from '../lib/symbols';
-import { showChart } from '../windows/workspace';
+import { retargetChart, showChart } from '../windows/workspace';
 
 const VENUE: Record<string, string> = { binance: 'Binance', bybit: 'Bybit', hyperliquid: 'Hyperliquid', spot: 'Binance spot', synthetic: 'calculated' };
 
@@ -34,6 +34,10 @@ function Card({ coin, onBack, pct, tfLabel }: { coin: Coin; onBack: () => void; 
   const mc = marketCap(useSupply(), coin, t?.last);
   const mine = useMyCoins().includes(coin);
   const [about, setAbout] = useState<About | null | undefined>(() => cachedAbout(coin));
+  // the chart follows the card: clicking a stock puts it on the chart right away
+  useEffect(() => {
+    retargetChart(coin);
+  }, [coin]);
   useEffect(() => {
     let live = true;
     getAbout(coin).then((a) => live && setAbout(a));
@@ -53,7 +57,7 @@ function Card({ coin, onBack, pct, tfLabel }: { coin: Coin; onBack: () => void; 
   return (
     <div className="ad">
       {/* the square, big */}
-      <div className="card-tile" style={{ background: t ? pctColor(shown, 8) : '#262c35' }} onClick={() => open(false)} title="Open the chart">
+      <div className="card-tile" style={{ background: t ? pctColor(shown, 8) : '#262c35' }} onClick={() => open(false)} title="Bring its chart to the front">
         <div className="card-tile-top">
           {logo && <img src={logo} alt="" onError={(e) => (e.currentTarget.style.display = 'none')} />}
           <span className="card-kind">{kind}</span>
@@ -130,9 +134,6 @@ function Card({ coin, onBack, pct, tfLabel }: { coin: Coin; onBack: () => void; 
       </div>
 
       <div className="card-actions">
-        <button className="card-btn primary" onClick={() => open(false)}>
-          Open chart
-        </button>
         <button className="card-btn" onClick={() => open(true)}>
           New chart window
         </button>
