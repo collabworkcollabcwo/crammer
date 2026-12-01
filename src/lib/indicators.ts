@@ -263,7 +263,8 @@ export function computeIndicator(spec: IndSpec, cs: Candle[]): { lines: Series[]
     case 'wma':
       return { lines: [wma(closes, spec.period)] };
     case 'rsi':
-      return { lines: [rsi(closes, spec.period)] };
+      // always the standard 14, even on a chart saved back when other lengths were offered
+      return { lines: [rsi(closes, IND_DEFS.rsi.defaultPeriod)] };
     case 'bb': {
       const b = bollinger(closes, spec.period);
       return { lines: [b.mid, b.upper, b.lower] };
