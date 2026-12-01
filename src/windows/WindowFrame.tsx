@@ -1,7 +1,7 @@
 import { useRef, type ReactNode } from 'react';
 import { openMenu } from '../components/ContextMenu';
 import { buildMenu, closeWithUndo } from './menu';
-import { focusWindow, getArea, isNatural, KIND_LABEL, minSize, resetWindow, updateWindow, type Win } from './workspace';
+import { focusWindow, getArea, isNatural, KIND_LABEL, minimizeWindow, minSize, resetWindow, updateWindow, type Win } from './workspace';
 
 type Edge = 'e' | 's' | 'se' | 'w' | 'sw';
 
@@ -34,8 +34,18 @@ export function WindowFrame({ win, focused, code, title, toolbar, children }: Pr
     const [mw, mh] = minSize(win.kind);
     let g = { x: win.x, y: win.y, w: win.w, h: win.h };
     let restored = false;
+    // dragged up onto the top bar → it goes there, minimized
+    const wsTop = el.parentElement!.getBoundingClientRect().top;
+    let toDock = false;
+    const setDock = (on: boolean) => {
+      if (on === toDock) return;
+      toDock = on;
+      document.body.classList.toggle('dock-target', on);
+      el.classList.toggle('to-dock', on);
+    };
 
     const onMove = (ev: PointerEvent) => {
+      if (mode === 'move') setDock(ev.clientY < wsTop);
       if (mode === 'move' && win.max && !restored) {
         if (Math.abs(ev.clientX - start.px) + Math.abs(ev.clientY - start.py) < 6) return;
         // un-maximize on drag, keeping the cursor over the middle of the title bar
@@ -79,6 +89,11 @@ export function WindowFrame({ win, focused, code, title, toolbar, children }: Pr
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       document.body.classList.remove('dragging');
+      if (toDock) {
+        setDock(false); // it keeps its old place and size for when it comes back
+        minimizeWindow(win.id);
+        return;
+      }
       if (win.max && !restored) return;
       updateWindow(win.id, { ...g, max: false });
     };
@@ -113,6 +128,9 @@ export function WindowFrame({ win, focused, code, title, toolbar, children }: Pr
           onClick={() => resetWindow(win.id)}
         >
           {canGoBack ? '↶' : '↺'}
+        </button>
+        <button className="win-btn" title="Minimize to the top bar (or drag the title bar up onto it)" onClick={() => minimizeWindow(win.id)}>
+          –
         </button>
         <button className="win-btn" title={win.max ? 'Restore' : 'Maximize (double-click title)'} onClick={() => updateWindow(win.id, { max: !win.max })}>
           {win.max ? '❐' : '□'}

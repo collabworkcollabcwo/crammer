@@ -2704,3 +2704,105 @@ span.pin.on {
   right: 0;
   bottom: 0;
 }
+
+/* ---------- top bar: sections you can drag to another spot ---------- */
+.top-secs {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.top-sec {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  min-width: 0;
+  border-radius: 4px;
+  cursor: grab;
+}
+.top-sec:has(> .strip) {
+  flex-shrink: 1;
+}
+.top-secs .launch {
+  margin-left: 0;
+}
+.top-sec.dragging,
+.launch button.dragging {
+  outline: 1px dashed var(--accent);
+  outline-offset: 2px;
+  background: var(--panel-2);
+  opacity: 0.85;
+}
+body.reordering,
+body.reordering * {
+  cursor: grabbing !important;
+  user-select: none;
+}
+
+/* ---------- the dock: minimized windows as sections of the top bar ---------- */
+.dock {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  border-radius: 4px;
+}
+.dock-chip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 26px;
+  padding: 0 4px 0 9px;
+  border: 1px solid var(--line-2);
+  border-radius: 4px;
+  background: var(--panel-2);
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.dock-chip:hover {
+  border-color: var(--accent);
+}
+.dock-chip b {
+  color: var(--text);
+  font-weight: 600;
+}
+.dock-chip span {
+  font-variant-numeric: tabular-nums;
+}
+.dock-chip button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  padding: 2px 4px;
+  cursor: pointer;
+}
+.dock-chip button:hover {
+  color: var(--down, #ea3943);
+}
+.dock-hint {
+  display: none;
+  padding: 0 10px;
+  color: var(--accent);
+  font-size: 11px;
+  white-space: nowrap;
+}
+/* while a window is dragged up onto the top bar */
+body.dock-target .top {
+  box-shadow: inset 0 0 0 2px var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--panel));
+}
+body.dock-target .dock-hint {
+  display: block;
+}
+body.dock-target .dock {
+  outline: 1px dashed var(--accent);
+  min-width: 150px;
+}
+.win.to-dock {
+  opacity: 0.45;
+  transition: opacity 0.1s;
+}

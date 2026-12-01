@@ -33,6 +33,8 @@ export interface Win {
   h: number;
   z: number;
   max?: boolean;
+  /** minimized into the top bar (dragged onto it, or its – button); clicking it there brings it back */
+  min?: boolean;
   /** how the window was before "reset this window" — pressing reset again brings this back */
   stash?: { x: number; y: number; w: number; h: number; max?: boolean; props: WinProps };
 }
@@ -372,9 +374,20 @@ export function resetWindow(id: string) {
 
 export function focusWindow(id: string) {
   workspace.set((s) => {
-    if (s.focused === id && s.wins.find((w) => w.id === id)?.z === s.z) return {};
+    const win = s.wins.find((w) => w.id === id);
+    if (s.focused === id && win?.z === s.z && !win?.min) return {};
     const z = s.z + 1;
-    return { focused: id, z, wins: s.wins.map((w) => (w.id === id ? { ...w, z } : w)) };
+    // showing a minimized window brings it back out of the top bar
+    return { focused: id, z, wins: s.wins.map((w) => (w.id === id ? { ...w, z, min: false } : w)) };
+  });
+}
+
+/** Tuck a window into the top bar; it keeps its place and size for when it comes back. */
+export function minimizeWindow(id: string) {
+  workspace.set((s) => {
+    const wins = s.wins.map((w) => (w.id === id ? { ...w, min: true } : w));
+    const top = wins.filter((w) => !w.min).reduce<Win | null>((a, b) => (!a || b.z > a.z ? b : a), null);
+    return { wins, focused: s.focused === id ? (top?.id ?? null) : s.focused };
   });
 }
 
@@ -414,7 +427,8 @@ export function focusedWindow(): Win | undefined {
 
 /** Arrange every window in an even grid. */
 export function tileWindows() {
-  const { wins } = workspace.get();
+  const all = workspace.get().wins;
+  const wins = all.filter((w) => !w.min);
   const n = wins.length;
   if (!n) return;
   const cols = Math.ceil(Math.sqrt(n));
@@ -424,14 +438,14 @@ export function tileWindows() {
   const ch = Math.floor((area.h - gap * (rows + 1)) / rows);
   const sorted = [...wins].sort((a, b) => a.y - b.y || a.x - b.x);
   workspace.set({
-    wins: sorted.map((w, i) => {
+    wins: [...all.filter((w) => w.min), ...sorted.map((w, i) => {
       const r = Math.floor(i / cols);
       const c = i % cols;
       // last row stretches to fill
       const inRow = r === rows - 1 ? n - cols * (rows - 1) : cols;
       const rw = Math.floor((area.w - gap * (inRow + 1)) / inRow);
       return { ...w, max: false, x: gap + c * ((r === rows - 1 ? rw : cw) + gap), y: gap + r * (ch + gap), w: r === rows - 1 ? rw : cw, h: ch };
-    }),
+    })],
   });
 }
 

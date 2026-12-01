@@ -9,12 +9,13 @@ import { arrow, dirClass, fmtPct, fmtPrice, fmtUsd } from './lib/format';
 import { useNow } from './lib/hooks';
 import { liqTotals, market, startMarket, useTicker } from './lib/market';
 import { marketCap, useSupply } from './lib/mcap';
+import { orderStore, useReorder } from './lib/reorder';
 import { useStore } from './lib/store';
 import { addMyCoin, removeMyCoin, useMyCoins, type Coin } from './lib/symbols';
 import { ChartWindow } from './windows/ChartWindow';
 import { execute } from './windows/commands';
 import { buildMenu, doRedo, doUndo, handleShortcut } from './windows/menu';
-import { history } from './windows/workspace';
+import { closeWindow, focusWindow, history, KIND_LABEL } from './windows/workspace';
 import { fullMap, FullScreenMap, HeatmapWindow, toggleFullMap } from './windows/HeatmapWindow';
 import { HelpWindow } from './windows/HelpWindow';
 import { HyperliquidWindow } from './windows/HyperliquidWindow';
@@ -127,6 +128,51 @@ function UndoRedo() {
   );
 }
 
+/** What a minimized window shows in the top bar: its name, and something live from it. */
+function DockChip({ win }: { win: Win }) {
+  const coin = (win.props.coin ?? 'BTC') as Coin;
+  const t = useTicker(coin);
+  const last = useStore(market, (s) => (win.kind === 'liq' ? s.liqs[s.liqs.length - 1] : undefined));
+  const name = win.kind === 'chart' ? `${coin} ${win.props.interval ?? ''}`.trim() : KIND_LABEL[win.kind];
+  return (
+    <div className="dock-chip" onClick={() => focusWindow(win.id)} title={`${KIND_LABEL[win.kind]} — click to bring it back`}>
+      <b>{name}</b>
+      {win.kind === 'chart' && t && (
+        <span className={dirClass(t.chgPct)}>
+          {fmtPrice(coin, t.last)} {fmtPct(t.chgPct)}
+        </span>
+      )}
+      {last && (
+        <span className={last.side === 'long' ? 'down' : 'up'}>
+          {last.coin} {last.side === 'long' ? 'L' : 'S'} {fmtUsd(last.usd)}
+        </span>
+      )}
+      <button
+        title="Close it"
+        onClick={(e) => {
+          e.stopPropagation();
+          closeWindow(win.id);
+        }}
+      >
+        ✕
+      </button>
+    </div>
+  );
+}
+
+/** Minimized windows, as sections of the top bar. Drag a window's title bar up here to put it here. */
+function Dock() {
+  const mins = useStore(workspace, (s) => s.wins).filter((w) => w.min);
+  return (
+    <div className="dock" title={mins.length ? undefined : 'Drag a window up here to minimize it'}>
+      {mins.map((w) => (
+        <DockChip key={w.id} win={w} />
+      ))}
+      <span className="dock-hint">Drop here to minimize</span>
+    </div>
+  );
+}
+
 /** Flip the whole screen into one big heatmap — crypto, or every stock — and back. */
 function FullMapButtons() {
   const mode = useStore(fullMap, (s) => s.mode);
@@ -158,31 +204,70 @@ function PriceSourceSwitch() {
   );
 }
 
+const launchOrder = orderStore('term.launch.v1', LAUNCH.map((b) => b.cmd));
+
+/** The window buttons — drag one sideways to give it another spot. */
+function Launch() {
+  const { order, dragging, box, onDown, swallowClick } = useReorder(launchOrder, 'cmd');
+  return (
+    <nav className="launch" ref={box}>
+      {order.map((cmd) => {
+        const b = LAUNCH.find((x) => x.cmd === cmd)!;
+        return (
+          <button
+            key={cmd}
+            data-cmd={cmd}
+            className={dragging === cmd ? 'dragging' : ''}
+            onPointerDown={onDown(cmd)}
+            onClickCapture={swallowClick}
+            onClick={() => execute(b.cmd)}
+            title={`${b.title}  —  ${b.cmd}\nDrag to move it`}
+          >
+            {b.label}
+          </button>
+        );
+      })}
+    </nav>
+  );
+}
+
+type Section = 'strip' | 'liq' | 'undo' | 'src' | 'maps' | 'dock' | 'launch';
+const sectionOrder = orderStore('term.topbar.v1', ['strip', 'liq', 'undo', 'src', 'maps', 'dock', 'launch'] satisfies Section[]);
+
 function TopBar() {
   const now = useNow(1000);
   const conn = useStore(market, (s) => s.conn);
   const liqs = useStore(market, (s) => s.liqs);
   const h1 = liqTotals(liqs, null, now - 3_600_000);
   const up = Object.values(conn).filter(Boolean).length;
+  const secs = useReorder(sectionOrder, 'sec');
+  const SECTION: Record<Section, ReactElement> = {
+    strip: <TickerStrip />,
+    liq: (
+      <div className="top-liq" title="All liquidations, last hour (BTC+ETH+SOL)">
+        <span className="muted">LIQ 1H</span> <span className="down">L {fmtUsd(h1.long)}</span> <span className="up">S {fmtUsd(h1.short)}</span>
+      </div>
+    ),
+    undo: <UndoRedo />,
+    src: <PriceSourceSwitch />,
+    maps: <FullMapButtons />,
+    dock: <Dock />,
+    launch: <Launch />,
+  };
   return (
     <header className="top">
       <div className="brand">
         <span className="brand-mark">◆</span> CRAM<span className="brand-dim">TERMINAL</span>
       </div>
-      <TickerStrip />
-      <div className="top-liq" title="All liquidations, last hour (BTC+ETH+SOL)">
-        <span className="muted">LIQ 1H</span> <span className="down">L {fmtUsd(h1.long)}</span> <span className="up">S {fmtUsd(h1.short)}</span>
-      </div>
-      <UndoRedo />
-      <PriceSourceSwitch />
-      <FullMapButtons />
-      <nav className="launch">
-        {LAUNCH.map((b) => (
-          <button key={b.cmd} onClick={() => execute(b.cmd)} title={`${b.title}  —  ${b.cmd}`}>
-            {b.label}
-          </button>
+      {/* every section can be dragged to another spot (grab it anywhere outside its buttons, or on them and move) */}
+      <div className="top-secs" ref={secs.box}>
+        {secs.order.map((id) => (
+          <div key={id} data-sec={id} className={`top-sec ${secs.dragging === id ? 'dragging' : ''}`} onPointerDown={secs.onDown(id)} onClickCapture={secs.swallowClick}>
+            {SECTION[id as Section]}
+          </div>
         ))}
-      </nav>
+      </div>
+
       <div className="clock" title={`${up}/3 feeds connected`}>
         <span className={`dot ${up === 3 ? 'ok' : up ? 'warn' : 'off'}`}>●</span>
         {new Date(now).toLocaleTimeString('en-GB')}
@@ -251,6 +336,7 @@ function Workspace() {
         </div>
       )}
       {wins.map((w) => {
+        if (w.min) return null;
         const C = RENDER[w.kind];
         return <C key={w.id} win={w} focused={w.id === focused} />;
       })}
