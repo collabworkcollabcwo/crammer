@@ -1079,6 +1079,13 @@ body.dragging * {
 .wl td b {
   color: var(--bright);
 }
+/* the 24h change keeps its colour: green up, red down */
+.wl td.up b {
+  color: var(--up);
+}
+.wl td.down b {
+  color: var(--down);
+}
 .wl .px {
   font-weight: 700;
   color: var(--bright);
