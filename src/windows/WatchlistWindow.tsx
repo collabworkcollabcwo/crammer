@@ -5,11 +5,11 @@ import { useNow } from '../lib/hooks';
 import { liqTotals, market } from '../lib/market';
 import { marketCap, useSupply } from '../lib/mcap';
 import { useStore } from '../lib/store';
-import { addMyCoin, meta, removeMyCoin, useMyCoins } from '../lib/symbols';
+import { addMyCoin, getMyCoins, meta, moveMyCoin, removeMyCoin, useMyCoins, type Coin } from '../lib/symbols';
 import { WindowFrame } from './WindowFrame';
 import { showChart, type Win } from './workspace';
 
-/** Your coins only — add any coin with the search, remove with ✕. */
+/** Your coins only — add any coin with the search, remove with ✕, drag a row up or down to reorder. */
 export function WatchlistWindow({ win, focused }: { win: Win; focused: boolean }) {
   const s = useStore(market, (x) => x);
   const now = useNow(5000);
@@ -17,6 +17,50 @@ export function WatchlistWindow({ win, focused }: { win: Win; focused: boolean }
   const supply = useSupply();
   const [adding, setAdding] = useState<CSSProperties | null>(null);
   const addBtn = useRef<HTMLButtonElement>(null);
+  const body = useRef<HTMLTableSectionElement>(null);
+  const [dragging, setDragging] = useState<Coin | null>(null);
+  /** a drag that just ended mustn't also click the row (that would open its chart) */
+  const justDragged = useRef(false);
+
+  /** press a row and move it up or down: it takes its new spot as the pointer passes the others' middles */
+  const startDrag = (coin: Coin) => (e: React.PointerEvent) => {
+    if (e.button !== 0 || (e.target as HTMLElement).closest('button')) return;
+    const sy = e.clientY;
+    let moved = false;
+    const onMove = (ev: PointerEvent) => {
+      if (!moved) {
+        if (Math.abs(ev.clientY - sy) < 5) return;
+        moved = true;
+        setDragging(coin);
+        document.body.classList.add('reordering');
+      }
+      const rows = [...(body.current?.querySelectorAll<HTMLElement>('tr[data-coin]') ?? [])];
+      const list = getMyCoins();
+      const from = list.indexOf(coin);
+      let to = from;
+      rows.forEach((row) => {
+        const i = list.indexOf(row.dataset.coin!);
+        const r = row.getBoundingClientRect();
+        const mid = r.top + r.height / 2;
+        if (i > from && ev.clientY > mid) to = Math.max(to, i);
+        if (i < from && ev.clientY < mid) to = Math.min(to, i);
+      });
+      if (to !== from) moveMyCoin(coin, to);
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      if (!moved) return;
+      setDragging(null);
+      document.body.classList.remove('reordering');
+      justDragged.current = true;
+      setTimeout(() => (justDragged.current = false), 0);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
 
   const toolbar = (
     <div className="seg">
@@ -69,7 +113,7 @@ export function WatchlistWindow({ win, focused }: { win: Win; focused: boolean }
               </th>
             </tr>
           </thead>
-          <tbody>
+          <tbody ref={body}>
             {myCoins.map((coin) => {
               const name = meta(coin).name;
               const t = s.tickers[coin];
@@ -77,7 +121,14 @@ export function WatchlistWindow({ win, focused }: { win: Win; focused: boolean }
               const liq = liqTotals(s.liqs, coin, now - 3_600_000);
               const rangePos = t ? ((t.last - t.low24) / Math.max(1e-9, t.high24 - t.low24)) * 100 : 50;
               return (
-                <tr key={coin} data-coin={coin} onClick={(e) => showChart(coin, undefined, e.shiftKey)} title={`Show ${name} on the chart (shift-click: new window)`}>
+                <tr
+                  key={coin}
+                  data-coin={coin}
+                  className={dragging === coin ? 'dragging' : ''}
+                  onPointerDown={startDrag(coin)}
+                  onClick={(e) => !justDragged.current && showChart(coin, undefined, e.shiftKey)}
+                  title={`Show ${name} on the chart (shift-click: new window) · drag up or down to reorder`}
+                >
                   <td>
                     {myCoins.length > 1 && (
                       <button
@@ -91,6 +142,9 @@ export function WatchlistWindow({ win, focused }: { win: Win; focused: boolean }
                         ✕
                       </button>
                     )}
+                    <span className="wl-grip" aria-hidden="true">
+                      ⋮⋮
+                    </span>
                     <b>{coin}</b> {name !== coin && <span className="muted small">{name}</span>}
                   </td>
                   <td className={`r px ${t?.tick === 1 ? 'tick-up' : t?.tick === -1 ? 'tick-down' : ''}`} key={t?.ts}>

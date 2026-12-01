@@ -1079,6 +1079,27 @@ body.dragging * {
 .wl td b {
   color: var(--bright);
 }
+/* drag a row up or down to reorder */
+.wl-grip {
+  display: inline-block;
+  width: 10px;
+  margin-right: 4px;
+  color: var(--muted);
+  opacity: 0.35;
+  letter-spacing: -3px;
+  cursor: grab;
+}
+.wl tbody tr:hover .wl-grip {
+  opacity: 0.9;
+}
+.wl tbody tr.dragging {
+  background: var(--panel-2);
+  outline: 1px dashed var(--accent);
+  outline-offset: -1px;
+}
+.wl tbody tr.dragging td {
+  user-select: none;
+}
 /* the 24h change keeps its colour: green up, red down */
 .wl td.up b {
   color: var(--up);

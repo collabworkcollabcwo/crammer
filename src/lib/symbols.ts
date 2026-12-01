@@ -337,6 +337,13 @@ export function addMyCoin(c: Coin) {
   const list = getMyCoins();
   if (!list.includes(c)) saveMyCoins([...list, c]);
 }
+/** Put a coin at another spot in my list (watchlist drag and drop). */
+export function moveMyCoin(c: Coin, to: number) {
+  const list = getMyCoins().filter((x) => x !== c);
+  if (list.length === getMyCoins().length) return;
+  list.splice(Math.max(0, Math.min(list.length, to)), 0, c);
+  if (list.join() !== getMyCoins().join()) saveMyCoins(list);
+}
 export function removeMyCoin(c: Coin) {
   const list = getMyCoins();
   if (list.length > 1) saveMyCoins(list.filter((x) => x !== c));
