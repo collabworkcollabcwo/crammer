@@ -7,8 +7,9 @@ cd "$(dirname "$0")"
 SDK="${ANDROID_SDK_ROOT:-/opt/homebrew/share/android-commandlinetools}"
 BT="$SDK/build-tools/35.0.0"
 PLATFORM="$SDK/platforms/android-34/android.jar"
-VERSION_CODE="${VERSION_CODE:-1}"
-VERSION_NAME="${VERSION_NAME:-1.0}"
+# bump both for every release, or phones won't take the update (the app compares VERSION_NAME with the GitHub tag)
+VERSION_CODE="${VERSION_CODE:-2}"
+VERSION_NAME="${VERSION_NAME:-1.1}"
 OUT="${OUT:-Crammer.apk}"
 B="$(mktemp -d)"
 

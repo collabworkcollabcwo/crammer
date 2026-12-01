@@ -48,14 +48,11 @@ const TABS: { id: Tab; label: string }[] = [
 
 /** The phone version: one screen at a time, thumb-sized controls, tabs along the bottom. */
 export default function MobileApp() {
-  const [tab, setTab] = useState<Tab>(() => {
-    const saved = localStorage.getItem('term.m.tab') as Tab | null;
-    return saved && TABS.some((t) => t.id === saved) ? saved : 'markets';
-  });
-  const [coin, setCoin] = useState<Coin>(() => localStorage.getItem('term.m.coin') || 'BTC');
+  // every launch starts on the BTC chart (not wherever the app was left)
+  const [tab, setTab] = useState<Tab>('chart');
+  const [coin, setCoin] = useState<Coin>('BTC');
   const t = useTicker(coin);
 
-  useEffect(() => localStorage.setItem('term.m.tab', tab), [tab]);
 
   // the back button goes to the previous tab (and from any tab back to Markets) before it leaves the app
   const shown = useRef<Tab | null>(null);
@@ -74,7 +71,6 @@ export default function MobileApp() {
       setTab(to);
     });
   }, [tab]);
-  useEffect(() => localStorage.setItem('term.m.coin', coin), [coin]);
   useEffect(() => {
     document.title = t ? `${t.chgPct >= 0 ? '▲' : '▼'} ${fmtPrice(coin, t.last)} ${coin} ${fmtPct(t.chgPct)}` : 'Crammer';
   }, [t, coin]);

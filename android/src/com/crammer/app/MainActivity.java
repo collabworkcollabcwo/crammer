@@ -2,6 +2,7 @@ package com.crammer.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
@@ -12,6 +13,14 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
 
 /**
  * The app itself: the Crammer phone app, shown full-screen. Opening it also (re)starts the live
@@ -66,6 +75,86 @@ public class MainActivity extends Activity {
 
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
+        }
+        if (state == null) checkForUpdate();
+    }
+
+    /* ---------------- updates ---------------- */
+
+    private static final String RELEASES = "https://api.github.com/repos/collabworkcollabcwo/crammer/releases/latest";
+
+    /**
+     * Once per launch: is there a newer Crammer on GitHub? If so, offer it. The new APK is signed with the
+     * same key, so Android installs it over this one (nothing to uninstall, settings and widgets stay).
+     */
+    private void checkForUpdate() {
+        new Thread(() -> {
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL(RELEASES).openConnection();
+                c.setRequestProperty("Accept", "application/vnd.github+json");
+                c.setRequestProperty("User-Agent", "Crammer-Android");
+                c.setConnectTimeout(8000);
+                c.setReadTimeout(8000);
+                if (c.getResponseCode() != 200) return;
+                StringBuilder body = new StringBuilder();
+                try (BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"))) {
+                    String line;
+                    while ((line = r.readLine()) != null) body.append(line);
+                }
+                JSONObject j = new JSONObject(body.toString());
+                String latest = j.optString("tag_name", "").replaceFirst("^v", "");
+                String mine = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+                if (!isNewer(latest, mine)) return;
+                String url = j.optString("html_url", "https://github.com/collabworkcollabcwo/crammer/releases/latest");
+                JSONArray assets = j.optJSONArray("assets");
+                if (assets != null) {
+                    for (int i = 0; i < assets.length(); i++) {
+                        JSONObject a = assets.getJSONObject(i);
+                        if (a.optString("name").endsWith(".apk")) url = a.optString("browser_download_url", url);
+                    }
+                }
+                final String download = url;
+                runOnUiThread(() -> offerUpdate(latest, mine, download));
+            } catch (Exception ignored) {
+                // offline or GitHub unreachable: try again next launch
+            }
+        }).start();
+    }
+
+    private void offerUpdate(String latest, String mine, String url) {
+        if (isFinishing() || isDestroyed()) return;
+        new AlertDialog.Builder(this)
+                .setTitle("Update available")
+                .setMessage("Crammer " + latest + " is out (you have " + mine + ").\n\nTap Download, then open the file and tap Install. It updates this app in place: nothing to uninstall, your settings and widgets stay.")
+                .setPositiveButton("Download", (d, w) -> {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                    } catch (Exception ignored) {
+                        // no browser
+                    }
+                })
+                .setNegativeButton("Later", null)
+                .show();
+    }
+
+    /** "1.10" > "1.9" > "1.1" — compares the numbers part by part */
+    static boolean isNewer(String latest, String mine) {
+        if (latest == null || latest.isEmpty() || mine == null) return false;
+        String[] a = latest.split("\\.");
+        String[] b = mine.split("\\.");
+        for (int i = 0; i < Math.max(a.length, b.length); i++) {
+            int x = i < a.length ? num(a[i]) : 0;
+            int y = i < b.length ? num(b[i]) : 0;
+            if (x != y) return x > y;
+        }
+        return false;
+    }
+
+    private static int num(String s) {
+        try {
+            return Integer.parseInt(s.replaceAll("[^0-9]", ""));
+        } catch (Exception e) {
+            return 0;
         }
     }
 
