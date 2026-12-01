@@ -48,6 +48,19 @@ export function sessionsBetween(from: number, to: number): Session[] {
   return out;
 }
 
+export type MarketPhase = 'pre' | 'regular' | 'post' | 'closed';
+
+/**
+ * Where the US stock market is right now, and the session it belongs to: today's while it runs (or
+ * hasn't started yet), otherwise the next trading day's.
+ */
+export function marketPhase(now = Date.now()): { phase: MarketPhase; session: Session } {
+  const list = sessionsBetween(now - DAY, now + 5 * DAY);
+  const cur = list.find((x) => now >= x.pre && now < x.post);
+  if (cur) return { phase: now < cur.open ? 'pre' : now < cur.close ? 'regular' : 'post', session: cur };
+  return { phase: 'closed', session: list.find((x) => x.pre > now)! };
+}
+
 export class SessionsPrimitive implements ISeriesPrimitive<Time> {
   private on = false;
   private request: (() => void) | null = null;

@@ -18,6 +18,7 @@ import { AboutPanel } from '../components/AboutPanel';
 import { DrawStyleBar, DrawToolbar } from '../components/DrawToolbar';
 import { LiqLinesPrimitive } from '../lib/liqLines';
 import { SessionsPrimitive } from '../lib/sessions';
+import { MarketSessionButton } from '../components/MarketSession';
 import { watchStockQuote } from '../lib/stockQuote';
 import { useStore } from '../lib/store';
 import { LIQ_LINE_MIN, LIQ_LINES_ALL_MAX, liqOverlay } from '../lib/liqOverlay';
@@ -785,19 +786,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
           />
         )}
         {searchOpen && <IndicatorSearch active={specs} onAdd={addIndicator} onRemove={(id) => setSpecs(specs.filter((x) => x.id !== id))} onClose={() => setSearchOpen(false)} />}
-        {sessionAsset && (
-          <button
-            className={`pm-toggle ${win.props.sessions ? 'on' : ''} ${sessionTf ? '' : 'off-tf'}`}
-            onClick={() => setWinProps(win.id, { sessions: !win.props.sessions })}
-            title={
-              sessionTf
-                ? `Premarket ${win.props.sessions ? 'on' : 'off'} — a line at the stock's real price on its exchange right now (premarket, after-hours or regular), updated every 30 seconds`
-                : 'Premarket lines show on 1h candles and below'
-            }
-          >
-            PM
-          </button>
-        )}
+        {sessionAsset && <MarketSessionButton on={!!win.props.sessions} tfOk={sessionTf} onToggle={() => setWinProps(win.id, { sessions: !win.props.sessions })} />}
         {loading && !error && <div className="chart-overlay">Loading {coin}…</div>}
         {error && <div className="chart-overlay err">{error}</div>}
       </div>

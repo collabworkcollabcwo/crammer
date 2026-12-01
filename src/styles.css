@@ -2789,14 +2789,19 @@ body.dock-target .dock-hint {
   transition: opacity 0.1s;
 }
 
-/* premarket toggle, in the chart's bottom-right corner (where the price and time scales meet) */
-.pm-toggle {
+/* market-session button, in the chart's bottom-right corner (where the price and time scales meet) */
+.mkt-sess {
   position: absolute;
   right: 4px;
   bottom: 4px;
-  z-index: 3;
+  z-index: 6;
+}
+.chart-wrap.about-open .mkt-sess {
+  right: 284px;
+}
+.pm-toggle {
   height: 19px;
-  min-width: 34px;
+  min-width: 40px;
   padding: 0 6px;
   border: 1px solid var(--line-2);
   border-radius: 3px;
@@ -2818,6 +2823,97 @@ body.dock-target .dock-hint {
 .pm-toggle.off-tf {
   opacity: 0.45;
 }
-.chart-wrap.about-open .pm-toggle {
-  right: 284px;
+/* the session's colour on the button while the line is off */
+.pm-toggle:not(.on).mkt-pre,
+.pm-toggle:not(.on).mkt-post {
+  color: #ffa028;
+}
+.pm-toggle:not(.on).mkt-regular {
+  color: var(--up);
+}
+.mkt-card {
+  position: fixed;
+  z-index: 10000;
+  pointer-events: none;
+  width: 330px;
+  padding: 8px 10px;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  border-radius: 5px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  font-size: 11px;
+  color: var(--text);
+  cursor: default;
+}
+.mkt-card-head {
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.mkt-card-head b {
+  margin-left: 4px;
+}
+.mkt-row {
+  display: flex;
+  gap: 8px;
+  padding: 5px 6px;
+  border-radius: 4px;
+  opacity: 0.6;
+}
+.mkt-row.now {
+  opacity: 1;
+  background: var(--panel-2);
+}
+.mkt-row-top {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+.mkt-row-top span {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.mkt-row-top i {
+  font-style: normal;
+  color: #ffa028;
+  font-size: 10px;
+  margin-left: auto;
+}
+.mkt-what {
+  color: var(--muted);
+  font-size: 10.5px;
+  margin-top: 1px;
+  line-height: 1.35;
+}
+.mkt-tag {
+  flex-shrink: 0;
+  width: 46px;
+  height: 17px;
+  display: grid;
+  place-items: center;
+  border-radius: 3px;
+  font: 700 9.5px var(--mono, monospace);
+  border: 1px solid var(--line-2);
+  color: var(--muted);
+}
+.mkt-tag.mkt-pre,
+.mkt-tag.mkt-post,
+b.mkt-pre,
+b.mkt-post {
+  color: #ffa028;
+}
+.mkt-tag.mkt-regular,
+b.mkt-regular {
+  color: var(--up);
+}
+.mkt-foot {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 10.5px;
+  display: grid;
+  gap: 2px;
+}
+.mkt-foot b {
+  color: var(--text);
 }
