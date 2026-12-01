@@ -62,6 +62,19 @@ function niceStep(span: number, n: number) {
 const TIME_STEP_H: Record<LiqRange, number> = { '24H': 3, '3D': 12, '7D': 24, '30D': 72 };
 
 type Hover = { x: number; y: number; col: number; k: number; inProfile: boolean } | null;
+/** what's on screen: candles c0..c1 (fractional) and prices p0..p1 */
+type View = { c0: number; c1: number; p0: number; p1: number };
+
+/** keep a view inside the data: at least ~12 candles and 3% of the prices, never past either end */
+function clampView(v: View, m: LiqMap): View {
+  const cols = m.candles.length;
+  const span = m.hi - m.lo;
+  const w = Math.min(cols, Math.max(Math.min(12, cols), v.c1 - v.c0));
+  const c0 = Math.max(0, Math.min(cols - w, v.c0));
+  const h = Math.min(span, Math.max(span * 0.03, v.p1 - v.p0));
+  const p0 = Math.max(m.lo, Math.min(m.hi - h, v.p0));
+  return { c0, c1: c0 + w, p0, p1: p0 + h };
+}
 
 export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
   const coin = (win.props.coin ?? 'BTC') as Coin;
@@ -70,6 +83,7 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [hover, setHover] = useState<Hover>(null);
+  const [dragging, setDragging] = useState(false);
   const [searching, setSearching] = useState<CSSProperties | null>(null);
   const [kick, setKick] = useState(0);
   const searchBtn = useRef<HTMLButtonElement>(null);
@@ -108,20 +122,16 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
   const price = live ?? map?.candles[map.candles.length - 1]?.close;
   const mag = useMemo(() => (map && price ? magnets(map, price) : null), [map, price]);
 
-  /* ---------- the heat: drawn when the data or the size changes ---------- */
+  /* ---------- the view: which candles (c0..c1) and prices (p0..p1) are on screen ---------- */
+  const [view, setView] = useState<View | null>(null);
+  useEffect(() => setView(null), [coin, range]);
+  const V: View | null = map ? clampView(view ?? { c0: 0, c1: map.candles.length, p0: map.lo, p1: map.hi }, map) : null;
+  const zoomed = !!view;
+
+  // the heat as one small image (a pixel per candle and price level), made when the data changes
+  const offRef = useRef<HTMLCanvasElement | null>(null);
   useEffect(() => {
-    const cv = heatRef.current;
-    if (!cv || !size.w) return;
-    const dpr = window.devicePixelRatio || 1;
-    cv.width = Math.round(plotW * dpr);
-    cv.height = Math.round(plotH * dpr);
-    cv.style.width = `${plotW}px`;
-    cv.style.height = `${plotH}px`;
-    const ctx = cv.getContext('2d')!;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = BG;
-    ctx.fillRect(0, 0, plotW, plotH);
-    if (!map) return;
+    if (!map) return void (offRef.current = null);
     const cols = map.candles.length;
     const img = new ImageData(cols, BUCKETS);
     for (let c = 0; c < cols; c++) {
@@ -140,9 +150,31 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
     off.width = cols;
     off.height = BUCKETS;
     off.getContext('2d')!.putImageData(img, 0, 0);
+    offRef.current = off;
+  }, [map]);
+
+  /* ---------- the heat on screen: redrawn when the data, the size or the view changes ---------- */
+  useEffect(() => {
+    const cv = heatRef.current;
+    if (!cv || !size.w) return;
+    const dpr = window.devicePixelRatio || 1;
+    cv.width = Math.round(plotW * dpr);
+    cv.height = Math.round(plotH * dpr);
+    cv.style.width = `${plotW}px`;
+    cv.style.height = `${plotH}px`;
+    const ctx = cv.getContext('2d')!;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = BG;
+    ctx.fillRect(0, 0, plotW, plotH);
+    const off = offRef.current;
+    if (!map || !V || !off) return;
+    const span = map.hi - map.lo;
+    // the part of the image in view (rows count from the top = the highest price)
+    const sy = ((map.hi - V.p1) / span) * BUCKETS;
+    const sh = ((V.p1 - V.p0) / span) * BUCKETS;
     // crisp: every price level a clean line, like an order book
     ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(off, 0, 0, cols, BUCKETS, 0, 0, plotW, plotH);
+    ctx.drawImage(off, V.c0, sy, V.c1 - V.c0, sh, 0, 0, plotW, plotH);
     // a soft vignette at the top and bottom edges
     const g = ctx.createLinearGradient(0, 0, 0, plotH);
     g.addColorStop(0, 'rgba(5,7,11,0.55)');
@@ -151,7 +183,8 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
     g.addColorStop(1, 'rgba(5,7,11,0.55)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, plotW, plotH);
-  }, [map, size.w, size.h, plotW, plotH]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [map, size.w, size.h, plotW, plotH, V?.c0, V?.c1, V?.p0, V?.p1]);
 
   /* ---------- candles, price, axes, profile, crosshair ---------- */
   useEffect(() => {
@@ -167,21 +200,23 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
     const ctx = cv.getContext('2d')!;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
-    if (!map) return;
+    if (!map || !V) return;
 
     const cols = map.candles.length;
-    const colW = plotW / cols;
+    const vc = V.c1 - V.c0;
+    const vp = V.p1 - V.p0;
+    const colW = plotW / vc;
     const span = map.hi - map.lo;
-    const yOf = (p: number) => (1 - (p - map.lo) / span) * plotH;
-    const xOf = (c: number) => (c + 0.5) * colW;
+    const yOf = (p: number) => (1 - (p - V.p0) / vp) * plotH;
+    const xOf = (c: number) => (c + 0.5 - V.c0) * colW;
     const axisX = plotW;
     const profX = plotW + AXIS_W;
 
     // price grid + labels
     ctx.font = `10px ${MONO}`;
     ctx.textBaseline = 'middle';
-    const step = niceStep(span, Math.max(3, Math.round(plotH / 70)));
-    for (let p = Math.ceil(map.lo / step) * step; p < map.hi; p += step) {
+    const step = niceStep(vp, Math.max(3, Math.round(plotH / 70)));
+    for (let p = Math.ceil(V.p0 / step) * step; p < V.p1; p += step) {
       const y = Math.round(yOf(p)) + 0.5;
       ctx.strokeStyle = 'rgba(255,255,255,0.035)';
       ctx.beginPath();
@@ -191,19 +226,21 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
       ctx.fillStyle = 'rgba(160,170,186,0.75)';
       ctx.fillText(axisPx(coin, p), axisX + 8, y);
     }
-    // time labels, on round hours / midnights of the user's own clock
+    // time labels, on round hours / midnights of the user's own clock (closer together when zoomed in)
     ctx.textBaseline = 'alphabetic';
     ctx.textAlign = 'center';
     const t0 = map.candles[0].time;
-    const tEnd = map.candles[cols - 1].time;
-    const everyH = TIME_STEP_H[map.range];
-    const d = new Date(t0);
+    const from = t0 + Math.floor(V.c0) * map.stepMs;
+    const to = t0 + Math.ceil(V.c1) * map.stepMs;
+    const hoursShown = (to - from) / 3_600_000;
+    const everyH = [1, 2, 3, 6, 12, 24, 48, 72, 96].find((h) => (hoursShown / h) * 64 <= plotW) ?? TIME_STEP_H[map.range];
+    const d = new Date(from);
     d.setMinutes(0, 0, 0);
     if (everyH >= 24) d.setHours(0);
     else d.setHours(Math.ceil(d.getHours() / everyH) * everyH);
     let lastX = -999;
-    for (; d.getTime() <= tEnd; everyH >= 24 ? d.setDate(d.getDate() + everyH / 24) : d.setHours(d.getHours() + everyH)) {
-      const x = xOf((d.getTime() - t0) / map.stepMs);
+    for (; d.getTime() <= to; everyH >= 24 ? d.setDate(d.getDate() + everyH / 24) : d.setHours(d.getHours() + everyH)) {
+      const x = xOf((d.getTime() - t0) / map.stepMs - 0.5);
       if (x < 24 || x > plotW - 24 || x - lastX < 56) continue;
       lastX = x;
       const midnight = d.getHours() === 0;
@@ -218,9 +255,13 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
     }
     ctx.textAlign = 'left';
 
-    // candles (the last one follows the live price)
-    const bodyW = Math.max(1, Math.min(7, colW * 0.62));
-    for (let c = 0; c < cols; c++) {
+    // candles in view (the last one follows the live price)
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, plotW, plotH);
+    ctx.clip();
+    const bodyW = Math.max(1, Math.min(9, colW * 0.62));
+    for (let c = Math.max(0, Math.floor(V.c0)); c < Math.min(cols, Math.ceil(V.c1)); c++) {
       let { open, high, low, close } = map.candles[c];
       if (c === cols - 1 && live) {
         close = live;
@@ -241,39 +282,45 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
       ctx.fillRect(x - bodyW / 2, Math.min(yo, yc), bodyW, Math.max(1, Math.abs(yc - yo)));
     }
     ctx.globalAlpha = 1;
-
-    // the price now
+    // the price now: a short marker from the latest candle to the tag, not a line through the whole map
     if (price) {
       const y = Math.round(yOf(price)) + 0.5;
-      // a short marker from the latest candle to the tag, not a line through the whole map
       ctx.strokeStyle = 'rgba(47,123,255,0.9)';
       ctx.setLineDash([2, 3]);
       ctx.beginPath();
-      ctx.moveTo(xOf(cols - 1) + bodyW, y);
-      ctx.lineTo(plotW + 4, y);
+      ctx.moveTo(Math.max(0, xOf(cols - 1) + bodyW), y);
+      ctx.lineTo(plotW, y);
       ctx.stroke();
       ctx.setLineDash([]);
-      pill(ctx, axisPx(coin, price), axisX + 3, y, LIVE, '#fff');
     }
+    ctx.restore();
+    if (price && price >= V.p0 && price <= V.p1) pill(ctx, axisPx(coin, price), axisX + 3, Math.round(yOf(price)) + 0.5, LIVE, '#fff');
 
     // profile: liquidity waiting at each price right now, and how it adds up away from the price
     if (showProfile) {
       const last = (cols - 1) * BUCKETS;
+      const priceOf = (k: number) => map.lo + ((k + 0.5) / BUCKETS) * span;
+      const kLo = Math.max(0, Math.floor(((V.p0 - map.lo) / span) * BUCKETS));
+      const kHi = Math.min(BUCKETS - 1, Math.ceil(((V.p1 - map.lo) / span) * BUCKETS));
       let max = 0;
-      for (let k = 0; k < BUCKETS; k++) max = Math.max(max, map.cells[last + k]);
-      const bh = plotH / BUCKETS;
+      for (let k = kLo; k <= kHi; k++) max = Math.max(max, map.cells[last + k]);
+      const bh = (plotH / vp) * (span / BUCKETS);
       const room = PROF_W - 14;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(profX, 0, PROF_W, plotH);
+      ctx.clip();
       ctx.fillStyle = 'rgba(255,255,255,0.02)';
       ctx.fillRect(profX, 0, PROF_W, plotH);
-      for (let k = 0; k < BUCKETS; k++) {
+      for (let k = kLo; k <= kHi; k++) {
         const v = map.cells[last + k];
         if (v <= 0 || !max) continue;
         const len = (v / max) * room;
         if (len < 0.6) continue;
         ctx.fillStyle = rgba(heat(v, map.norm), 1);
-        ctx.fillRect(profX + 4, plotH - (k + 1) * bh, len, Math.max(1, bh - 0.4));
+        ctx.fillRect(profX + 4, yOf(priceOf(k)) - bh / 2, len, Math.max(1, bh - 0.4));
       }
-      // cumulative line, outward from the price
+      // cumulative line, outward from the price (over everything, not just what's in view)
       if (price && mag) {
         const kp = Math.floor(((price - map.lo) / span) * BUCKETS);
         const tot = Math.max(mag.above, mag.below) || 1;
@@ -285,10 +332,13 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
           ctx.moveTo(profX + 4, yOf(price));
           for (let k = kp; k >= 0 && k < BUCKETS; k += dir) {
             cum += map.cells[last + k];
-            ctx.lineTo(profX + 4 + (cum / tot) * room, plotH - (k + 0.5) * bh);
+            ctx.lineTo(profX + 4 + (cum / tot) * room, yOf(priceOf(k)));
           }
           ctx.stroke();
         }
+      }
+      ctx.restore();
+      if (price && mag) {
         ctx.font = `600 10px ${MONO}`;
         ctx.fillStyle = SHORT_C;
         ctx.fillText(`▲ ${fmtUsd(mag.above)}`, profX + 6, 13);
@@ -298,7 +348,7 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
     }
 
     // crosshair
-    if (hover) {
+    if (hover && !dragging) {
       const y = Math.round(hover.y) + 0.5;
       ctx.strokeStyle = 'rgba(255,255,255,0.28)';
       ctx.setLineDash([3, 3]);
@@ -312,19 +362,90 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
       }
       ctx.stroke();
       ctx.setLineDash([]);
-      const p = map.lo + (1 - hover.y / plotH) * span;
+      const p = V.p0 + (1 - hover.y / plotH) * vp;
       pill(ctx, axisPx(coin, p), axisX + 3, y, '#2a313c', '#e9eef5');
     }
-  }, [map, size.w, size.h, plotW, plotH, live, price, hover, showProfile, mag, coin]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [map, size.w, size.h, plotW, plotH, live, price, hover, dragging, showProfile, mag, coin, V?.c0, V?.c1, V?.p0, V?.p1]);
+
+  /* ---------- zoom (scroll) and move (drag); double-click resets ---------- */
+  const vRef = useRef(V);
+  vRef.current = V;
+  useEffect(() => {
+    const el = box.current;
+    if (!el || !map) return;
+    const onWheel = (e: WheelEvent) => {
+      const v = vRef.current;
+      if (!v) return;
+      e.preventDefault();
+      const r = el.getBoundingClientRect();
+      const x = e.clientX - r.left;
+      const y = e.clientY - r.top;
+      // sideways swipe on a trackpad: move through time
+      if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+        const dc = (e.deltaX / plotW) * (v.c1 - v.c0);
+        return setView(clampView({ ...v, c0: v.c0 + dc, c1: v.c1 + dc }, map));
+      }
+      const f = Math.exp(Math.max(-0.5, Math.min(0.5, e.deltaY * (e.ctrlKey ? 0.01 : 0.0018))));
+      const onAxis = x >= plotW; // the price numbers / profile: prices only
+      const onTime = y >= plotH; // the dates: time only
+      const fx = Math.min(1, Math.max(0, x / plotW));
+      const fy = Math.min(1, Math.max(0, y / plotH));
+      let { c0, c1, p0, p1 } = v;
+      if (!onAxis) {
+        const at = c0 + fx * (c1 - c0);
+        c0 = at - (at - c0) * f;
+        c1 = at + (c1 - at) * f;
+      }
+      if (!onTime) {
+        const at = p1 - fy * (p1 - p0);
+        p0 = at - (at - p0) * f;
+        p1 = at + (p1 - at) * f;
+      }
+      setView(clampView({ c0, c1, p0, p1 }, map));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [map, plotW, plotH, box]);
+
+  const onDown = (e: React.MouseEvent) => {
+    if (e.button !== 0 || !map || !V) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    if (e.clientX - r.left >= plotW || e.clientY - r.top >= plotH) return;
+    e.preventDefault();
+    const start = { x: e.clientX, y: e.clientY, v: V };
+    let moved = false;
+    const move = (ev: MouseEvent) => {
+      const dx = ev.clientX - start.x;
+      const dy = ev.clientY - start.y;
+      if (!moved && Math.abs(dx) + Math.abs(dy) < 3) return;
+      if (!moved) setDragging(true);
+      moved = true;
+      const dc = (-dx / plotW) * (start.v.c1 - start.v.c0);
+      const dp = (dy / plotH) * (start.v.p1 - start.v.p0);
+      setView(clampView({ c0: start.v.c0 + dc, c1: start.v.c1 + dc, p0: start.v.p0 + dp, p1: start.v.p1 + dp }, map));
+    };
+    const up = () => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', up);
+      setDragging(false);
+    };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
+  };
 
   const onMove = (e: React.MouseEvent) => {
-    if (!map) return;
+    if (!map || !V) return;
     const r = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - r.left;
     const y = e.clientY - r.top;
     if (y < 0 || y > plotH) return setHover(null);
-    const k = Math.max(0, Math.min(BUCKETS - 1, Math.floor((1 - y / plotH) * BUCKETS)));
-    if (x >= 0 && x < plotW) return setHover({ x, y, col: Math.max(0, Math.min(map.candles.length - 1, Math.floor((x / plotW) * map.candles.length))), k, inProfile: false });
+    const p = V.p0 + (1 - y / plotH) * (V.p1 - V.p0);
+    const k = Math.max(0, Math.min(BUCKETS - 1, Math.floor(((p - map.lo) / (map.hi - map.lo)) * BUCKETS)));
+    if (x >= 0 && x < plotW) {
+      const col = Math.max(0, Math.min(map.candles.length - 1, Math.floor(V.c0 + (x / plotW) * (V.c1 - V.c0))));
+      return setHover({ x, y, col, k, inProfile: false });
+    }
     if (showProfile && x >= plotW + AXIS_W) return setHover({ x, y, col: map.candles.length - 1, k, inProfile: true });
     setHover(null);
   };
@@ -333,6 +454,7 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
     if (!map || !hover) return null;
     const v = map.cells[hover.col * BUCKETS + hover.k];
     const p = map.lo + ((hover.k + 0.5) / BUCKETS) * (map.hi - map.lo);
+    if (dragging) return null;
     const ref = hover.col === map.candles.length - 1 && live ? live : map.candles[hover.col].close;
     const shorts = p > ref;
     const left = hover.x + 268 > size.w ? hover.x - 256 : hover.x + 16;
@@ -385,6 +507,11 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
           </button>
         ))}
       </div>
+      {zoomed && (
+        <button className="lm-refresh" title="Show everything again (or double-click the map)" onClick={() => setView(null)}>
+          ⤢ Reset zoom
+        </button>
+      )}
       <span className="lm-status">{loading && !map ? 'building…' : loading ? 'updating…' : ago != null ? (ago < 1 ? 'updated just now' : `updated ${ago}m ago`) : ''}</span>
       <button className="lm-refresh" title="Rebuild now (it also refreshes by itself every 5 minutes)" onClick={() => setKick((k) => k + 1)}>
         ↻
@@ -405,7 +532,14 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
           onClose={() => setSearching(null)}
         />
       )}
-      <div className="lm" ref={box} onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
+      <div
+        className={`lm ${dragging ? 'dragging' : ''}`}
+        ref={box}
+        onMouseMove={onMove}
+        onMouseLeave={() => setHover(null)}
+        onMouseDown={onDown}
+        onDoubleClick={() => setView(null)}
+      >
         <canvas ref={heatRef} className="lm-heat" />
         <canvas ref={overRef} className="lm-over" />
 
@@ -432,6 +566,7 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
             <em title={`Open-interest history from ${map.sources.filter((s) => s === 'Binance' || s === 'Bybit').join(' + ')}, scaled ×${map.scale.toFixed(2)} to the open interest on ${map.sources.join(', ')}`}>
               estimate · {map.sources.join(' · ')}
             </em>
+            <em className="lm-hint">scroll zoom · drag move · double-click reset</em>
             <a href="https://www.coinglass.com/pro/futures/LiquidationHeatMap" target="_blank" rel="noreferrer" title="Compare with CoinGlass">
               CoinGlass ↗
             </a>

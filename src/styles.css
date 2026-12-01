@@ -2953,6 +2953,12 @@ b.mkt-regular {
   overflow: hidden;
   cursor: crosshair;
 }
+.lm.dragging {
+  cursor: grabbing;
+}
+.lm-legend em.lm-hint {
+  color: rgba(160, 170, 186, 0.45);
+}
 .lm canvas {
   position: absolute;
   left: 0;
