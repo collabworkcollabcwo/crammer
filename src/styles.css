@@ -2944,3 +2944,177 @@ b.mkt-regular {
 .mkt-foot b {
   color: var(--text);
 }
+
+/* ---------- liquidation heatmap ---------- */
+.lm {
+  position: absolute;
+  inset: 0;
+  background: #05070b;
+  overflow: hidden;
+  cursor: crosshair;
+}
+.lm canvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+.lm-status {
+  align-self: center;
+  margin: 0 4px 0 6px;
+  color: var(--muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.lm-refresh {
+  border: 1px solid var(--line-2);
+  background: var(--panel-2);
+  color: var(--muted);
+  border-radius: 3px;
+  padding: 1px 7px;
+  cursor: pointer;
+}
+.lm-refresh:hover {
+  color: var(--text);
+}
+.lm-magnets {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  display: flex;
+  gap: 6px;
+  pointer-events: none;
+}
+.lm-mag {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font: 600 11px var(--mono);
+  color: #e9eef5;
+  background: rgba(12, 16, 24, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+}
+.lm-mag i {
+  font-style: normal;
+  font-size: 9px;
+}
+.lm-mag em {
+  font-style: normal;
+  font-weight: 700;
+}
+.lm-mag.short i,
+.lm-mag.short em {
+  color: #3ddc97;
+}
+.lm-mag.long i,
+.lm-mag.long em {
+  color: #ff5c7a;
+}
+.lm-legend {
+  position: absolute;
+  left: 12px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(12, 16, 24, 0.66);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  font: 10px var(--mono);
+  color: rgba(190, 198, 210, 0.75);
+}
+.lm-grad {
+  width: 84px;
+  height: 6px;
+  border-radius: 3px;
+  background: linear-gradient(90deg, #0a1a3c, #1756a8, #1888ba, #1eb2a2, #60d062, #cee648, #ffee60);
+}
+.lm-legend em {
+  font-style: normal;
+  margin-left: 6px;
+  color: rgba(160, 170, 186, 0.6);
+}
+.lm-legend a {
+  color: rgba(160, 170, 186, 0.85);
+  text-decoration: none;
+  margin-left: 4px;
+}
+.lm-legend a:hover {
+  color: #ffee60;
+}
+.lm-tip {
+  position: absolute;
+  z-index: 3;
+  width: 244px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(14, 18, 27, 0.86);
+  backdrop-filter: blur(12px) saturate(1.2);
+  -webkit-backdrop-filter: blur(12px) saturate(1.2);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+  font: 11px var(--mono);
+  color: rgba(190, 198, 210, 0.85);
+}
+.lm-tip-time {
+  text-align: right;
+  color: rgba(160, 170, 186, 0.7);
+  font-size: 10.5px;
+  margin-bottom: 6px;
+}
+.lm-tip-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  line-height: 1.7;
+}
+.lm-tip-row b {
+  color: #fff;
+  font-weight: 700;
+}
+.lm-tip-side {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  font-size: 10.5px;
+}
+.lm-tip-side.short {
+  color: #3ddc97;
+}
+.lm-tip-side.long {
+  color: #ff5c7a;
+}
+.lm-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
+  color: rgba(160, 170, 186, 0.8);
+  font-size: 12px;
+}
+.lm-empty.err {
+  color: #ff5c7a;
+}
+.lm-spinner {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.08);
+  border-top-color: #1eb2a2;
+  border-right-color: #ffee60;
+  animation: lm-spin 0.9s linear infinite;
+}
+@keyframes lm-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

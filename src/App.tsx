@@ -18,6 +18,7 @@ import { fullMap, FullScreenMap, HeatmapWindow, toggleFullMap } from './windows/
 import { HelpWindow } from './windows/HelpWindow';
 import { HyperliquidWindow } from './windows/HyperliquidWindow';
 import { LiquidationsWindow } from './windows/LiquidationsWindow';
+import { LiqMapWindow } from './windows/LiqMapWindow';
 import { VolumeWindow } from './windows/VolumeWindow';
 import { WatchlistWindow } from './windows/WatchlistWindow';
 import { restoreWorkspace, setArea, showChart, workspace, type Win, type WinKind } from './windows/workspace';
@@ -31,6 +32,7 @@ const RENDER: Record<WinKind, (p: { win: Win; focused: boolean }) => ReactElemen
   chart: ChartWindow,
   heatmap: HeatmapWindow,
   liq: LiquidationsWindow,
+  liqmap: LiqMapWindow,
   vol: VolumeWindow,
   watch: WatchlistWindow,
   hl: HyperliquidWindow,
@@ -43,6 +45,7 @@ const LAUNCH: { label: string; cmd: string; title: string }[] = [
   { label: 'Heatmap', cmd: 'HM', title: 'Volume & liquidation heatmap' },
   { label: 'Volume', cmd: 'VOL', title: 'Good vs bad volume benchmark' },
   { label: 'Liqs', cmd: 'LIQ', title: 'Live liquidations' },
+  { label: 'Liq map', cmd: 'LM', title: 'Liquidation heatmap: where leverage would get liquidated' },
   { label: 'Watch', cmd: 'W', title: 'Watchlist' },
   { label: 'Hyperliquid', cmd: 'HL', title: 'Hyperliquid' },
   { label: 'Tile', cmd: 'TILE', title: 'Arrange windows in a grid' },

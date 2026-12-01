@@ -21,6 +21,7 @@ export const FUNCTIONS: FnDef[] = [
   { code: 'HM', aliases: ['HEAT', 'HEATMAP', 'MAP', 'MARKET', 'GAINERS'], kind: 'heatmap', desc: 'Heatmap — gainers, losers, volume, top coins, liquidations (squares, any timeframe)', example: 'HM' },
   { code: 'VOL', aliases: ['RVOL', 'VB', 'V'], kind: 'vol', desc: 'Volume benchmark — good vs bad volume', example: 'ETH VOL', coin: true },
   { code: 'LIQ', aliases: ['LIQS', 'LQ', 'L'], kind: 'liq', desc: 'Live liquidations tape (Binance · Bybit · OKX)', example: 'LIQ' },
+  { code: 'LM', aliases: ['LIQMAP', 'LIQHEAT', 'LH', 'LHM'], kind: 'liqmap', desc: 'Liquidation heatmap — where leveraged positions would get liquidated (estimate)', example: 'BTC LM', coin: true },
   { code: 'W', aliases: ['WATCH', 'QM', 'WL'], kind: 'watch', desc: 'Watchlist — price, 24h, funding, open interest', example: 'W' },
   { code: 'HL', aliases: ['HYPE', 'HYPERLIQUID'], kind: 'hl', desc: 'Hyperliquid — markets now, trading next', example: 'HL' },
   { code: 'HELP', aliases: ['?'], kind: 'help', desc: 'Command reference & shortcuts', example: 'HELP' },

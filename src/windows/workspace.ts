@@ -2,7 +2,7 @@ import { createStore } from '../lib/store';
 import type { IndSpec } from '../lib/indicators';
 import type { Coin, Interval } from '../lib/symbols';
 
-export type WinKind = 'chart' | 'heatmap' | 'liq' | 'vol' | 'watch' | 'hl' | 'help';
+export type WinKind = 'chart' | 'heatmap' | 'liq' | 'liqmap' | 'vol' | 'watch' | 'hl' | 'help';
 
 export interface WinProps {
   coin?: Coin;
@@ -22,7 +22,7 @@ export interface WinProps {
   sessions?: boolean;
 }
 
-export const KIND_LABEL: Record<WinKind, string> = { chart: 'Chart', heatmap: 'Heatmap', vol: 'Volume benchmark', liq: 'Liquidations', watch: 'Watchlist', hl: 'Hyperliquid', help: 'Help' };
+export const KIND_LABEL: Record<WinKind, string> = { chart: 'Chart', heatmap: 'Heatmap', vol: 'Volume benchmark', liq: 'Liquidations', liqmap: 'Liq heatmap', watch: 'Watchlist', hl: 'Hyperliquid', help: 'Help' };
 export const KINDS = Object.keys(KIND_LABEL) as WinKind[];
 
 export interface Win {
@@ -123,6 +123,7 @@ const DEFAULT_SIZE: Record<WinKind, [number, number]> = {
   chart: [760, 480],
   heatmap: [760, 330],
   liq: [460, 420],
+  liqmap: [940, 540],
   vol: [560, 420],
   watch: [680, 220],
   hl: [620, 380],
@@ -133,6 +134,7 @@ const MIN: Record<WinKind, [number, number]> = {
   chart: [360, 240],
   heatmap: [420, 200],
   liq: [320, 220],
+  liqmap: [480, 300],
   vol: [420, 260],
   watch: [420, 150],
   hl: [420, 240],
@@ -308,6 +310,7 @@ export function duplicateWindow(id: string) {
 function defaultProps(kind: WinKind, coin?: Coin): WinProps {
   if (kind === 'chart') return { coin: coin ?? 'BTC', interval: '1h' };
   if (kind === 'heatmap') return { tab: 'gainers' };
+  if (kind === 'liqmap') return { coin: coin ?? 'BTC', tab: '3D' };
   return {};
 }
 

@@ -9,7 +9,13 @@ export function orderStore(key: string, ids: string[], keep: (id: string) => boo
   } catch {
     /* fall back to the default order */
   }
-  const order = [...saved.filter((id) => ids.includes(id) || keep(id)), ...ids.filter((id) => !saved.includes(id))];
+  const order = saved.filter((id) => ids.includes(id) || keep(id));
+  // an id the app gained since the order was saved goes right after its neighbour in the default order
+  ids.forEach((id, i) => {
+    if (order.includes(id)) return;
+    const prev = ids.slice(0, i).reverse().find((x) => order.includes(x));
+    order.splice(prev ? order.indexOf(prev) + 1 : 0, 0, id);
+  });
   const store = createStore({ order });
   store.subscribe(() => localStorage.setItem(key, JSON.stringify(store.get().order)));
   return store;
