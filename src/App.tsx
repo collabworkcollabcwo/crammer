@@ -128,48 +128,39 @@ function UndoRedo() {
   );
 }
 
-/** What a minimized window shows in the top bar: its name, and something live from it. */
-function DockChip({ win }: { win: Win }) {
+/** A minimized window, as one of the top bar's categories: its name and something live from it. */
+function DockChip({ win, dragging, onDown, swallowClick }: { win: Win; dragging: boolean; onDown: (e: React.PointerEvent) => void; swallowClick: (e: React.MouseEvent) => void }) {
   const coin = (win.props.coin ?? 'BTC') as Coin;
   const t = useTicker(coin);
   const last = useStore(market, (s) => (win.kind === 'liq' ? s.liqs[s.liqs.length - 1] : undefined));
   const name = win.kind === 'chart' ? `${coin} ${win.props.interval ?? ''}`.trim() : KIND_LABEL[win.kind];
   return (
-    <div className="dock-chip" onClick={() => focusWindow(win.id)} title={`${KIND_LABEL[win.kind]} — click to bring it back`}>
-      <b>{name}</b>
-      {win.kind === 'chart' && t && (
-        <span className={dirClass(t.chgPct)}>
-          {fmtPrice(coin, t.last)} {fmtPct(t.chgPct)}
-        </span>
-      )}
+    <button
+      data-cmd={`win:${win.id}`}
+      className={`launch-win ${dragging ? 'dragging' : ''}`}
+      onPointerDown={onDown}
+      onClickCapture={swallowClick}
+      onClick={() => focusWindow(win.id)}
+      title={`${KIND_LABEL[win.kind]} (minimized) — click to bring it back, drag to move it`}
+    >
+      {name}
+      {win.kind === 'chart' && t && <small className={dirClass(t.chgPct)}>{fmtPct(t.chgPct)}</small>}
       {last && (
-        <span className={last.side === 'long' ? 'down' : 'up'}>
-          {last.coin} {last.side === 'long' ? 'L' : 'S'} {fmtUsd(last.usd)}
-        </span>
+        <small className={last.side === 'long' ? 'down' : 'up'}>
+          {last.coin} {fmtUsd(last.usd, 0)}
+        </small>
       )}
-      <button
+      <i
         title="Close it"
+        onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => {
           e.stopPropagation();
           closeWindow(win.id);
         }}
       >
         ✕
-      </button>
-    </div>
-  );
-}
-
-/** Minimized windows, as sections of the top bar. Drag a window's title bar up here to put it here. */
-function Dock() {
-  const mins = useStore(workspace, (s) => s.wins).filter((w) => w.min);
-  return (
-    <div className="dock" title={mins.length ? undefined : 'Drag a window up here to minimize it'}>
-      {mins.map((w) => (
-        <DockChip key={w.id} win={w} />
-      ))}
-      <span className="dock-hint">Drop here to minimize</span>
-    </div>
+      </i>
+    </button>
   );
 }
 
@@ -204,14 +195,37 @@ function PriceSourceSwitch() {
   );
 }
 
-const launchOrder = orderStore('term.launch.v1', LAUNCH.map((b) => b.cmd));
+const launchOrder = orderStore(
+  'term.launch.v1',
+  LAUNCH.map((b) => b.cmd),
+  (id) => id.startsWith('win:'), // minimized windows keep their spot
+);
 
-/** The window buttons — drag one sideways to give it another spot. */
+/**
+ * The categories: the window buttons, and every window that was dragged up onto the top bar (or
+ * minimized). All of them can be dragged sideways to another spot.
+ */
 function Launch() {
   const { order, dragging, box, onDown, swallowClick } = useReorder(launchOrder, 'cmd');
+  const wins = useStore(workspace, (s) => s.wins);
+  const mins = wins.filter((w) => w.min);
+  const key = mins.map((w) => w.id).join();
+  // a newly minimized window joins the end of the row; windows that were closed leave the saved order
+  useEffect(() => {
+    const cur = launchOrder.get().order;
+    if (!workspace.get().wins.length) return; // not loaded yet (or nothing open): keep the saved spots
+    const ids = new Set(workspace.get().wins.map((w) => `win:${w.id}`));
+    const next = [...cur.filter((id) => !id.startsWith('win:') || ids.has(id))];
+    for (const w of workspace.get().wins) if (w.min && !next.includes(`win:${w.id}`)) next.push(`win:${w.id}`);
+    if (next.join() !== cur.join()) launchOrder.set({ order: next });
+  }, [key, wins.length]);
   return (
     <nav className="launch" ref={box}>
       {order.map((cmd) => {
+        if (cmd.startsWith('win:')) {
+          const w = mins.find((x) => `win:${x.id}` === cmd);
+          return w ? <DockChip key={cmd} win={w} dragging={dragging === cmd} onDown={onDown(cmd)} swallowClick={swallowClick} /> : null;
+        }
         const b = LAUNCH.find((x) => x.cmd === cmd)!;
         return (
           <button
@@ -227,12 +241,13 @@ function Launch() {
           </button>
         );
       })}
+      <span className="dock-hint">Drop here — it becomes a button</span>
     </nav>
   );
 }
 
-type Section = 'strip' | 'liq' | 'undo' | 'src' | 'maps' | 'dock' | 'launch';
-const sectionOrder = orderStore('term.topbar.v1', ['strip', 'liq', 'undo', 'src', 'maps', 'dock', 'launch'] satisfies Section[]);
+type Section = 'strip' | 'liq' | 'undo' | 'src' | 'maps' | 'launch';
+const sectionOrder = orderStore('term.topbar.v1', ['strip', 'liq', 'undo', 'src', 'maps', 'launch'] satisfies Section[]);
 
 function TopBar() {
   const now = useNow(1000);
@@ -251,7 +266,6 @@ function TopBar() {
     undo: <UndoRedo />,
     src: <PriceSourceSwitch />,
     maps: <FullMapButtons />,
-    dock: <Dock />,
     launch: <Launch />,
   };
   return (

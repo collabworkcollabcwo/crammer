@@ -1,15 +1,15 @@
 import { useRef, useState } from 'react';
 import { createStore, useStore } from './store';
 
-/** A saved order of ids; ids added to the app later are appended, removed ones dropped. */
-export function orderStore(key: string, ids: string[]) {
+/** A saved order of ids; ids added to the app later are appended, removed ones dropped (unless `keep` says otherwise). */
+export function orderStore(key: string, ids: string[], keep: (id: string) => boolean = () => false) {
   let saved: string[] = [];
   try {
     saved = JSON.parse(localStorage.getItem(key) || '[]');
   } catch {
     /* fall back to the default order */
   }
-  const order = [...saved.filter((id) => ids.includes(id)), ...ids.filter((id) => !saved.includes(id))];
+  const order = [...saved.filter((id) => ids.includes(id) || keep(id)), ...ids.filter((id) => !saved.includes(id))];
   const store = createStore({ order });
   store.subscribe(() => localStorage.setItem(key, JSON.stringify(store.get().order)));
   return store;

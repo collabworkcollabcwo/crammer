@@ -2741,54 +2741,40 @@ body.reordering * {
   user-select: none;
 }
 
-/* ---------- the dock: minimized windows as sections of the top bar ---------- */
-.dock {
+/* ---------- minimized windows: categories in the top bar, next to Chart / Heatmap / Liqs ---------- */
+.launch button.launch-win {
   display: flex;
   align-items: center;
-  gap: 4px;
-  min-height: 28px;
-  border-radius: 4px;
-}
-.dock-chip {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  height: 26px;
-  padding: 0 4px 0 9px;
-  border: 1px solid var(--line-2);
-  border-radius: 4px;
-  background: var(--panel-2);
-  font-size: 11px;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.dock-chip:hover {
-  border-color: var(--accent);
-}
-.dock-chip b {
+  gap: 5px;
   color: var(--text);
-  font-weight: 600;
+  border-color: var(--line-2);
+  background: var(--panel-2);
+  padding-right: 3px;
+  white-space: nowrap;
 }
-.dock-chip span {
+.launch-win small {
+  font-size: 10px;
   font-variant-numeric: tabular-nums;
 }
-.dock-chip button {
-  border: 0;
-  background: transparent;
+.launch-win i {
+  font-style: normal;
+  font-size: 9px;
   color: var(--muted);
-  font-size: 10px;
-  padding: 2px 4px;
-  cursor: pointer;
+  padding: 1px 4px;
+  border-radius: 2px;
 }
-.dock-chip button:hover {
-  color: var(--down, #ea3943);
+.launch-win i:hover {
+  color: var(--down);
+  background: var(--panel);
 }
 .dock-hint {
   display: none;
-  padding: 0 10px;
+  padding: 3px 9px;
   color: var(--accent);
   font-size: 11px;
   white-space: nowrap;
+  border: 1px dashed var(--accent);
+  border-radius: 3px;
 }
 /* while a window is dragged up onto the top bar */
 body.dock-target .top {
@@ -2797,10 +2783,6 @@ body.dock-target .top {
 }
 body.dock-target .dock-hint {
   display: block;
-}
-body.dock-target .dock {
-  outline: 1px dashed var(--accent);
-  min-width: 150px;
 }
 .win.to-dock {
   opacity: 0.45;
