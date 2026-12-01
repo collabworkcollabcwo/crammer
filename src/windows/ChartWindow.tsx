@@ -8,6 +8,7 @@ import {
   LineStyle,
   type IChartApi,
   type ISeriesApi,
+  type Logical,
   type UTCTimestamp,
 } from 'lightweight-charts';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -17,11 +18,12 @@ import { DrawingManager } from 'lightweight-charts-drawing';
 import { AboutPanel } from '../components/AboutPanel';
 import { DrawStyleBar, DrawToolbar } from '../components/DrawToolbar';
 import { LiqLinesPrimitive } from '../lib/liqLines';
+import { SessionsPrimitive } from '../lib/sessions';
 import { LIQ_LINE_MIN, LIQ_LINES_ALL_MAX, liqOverlay } from '../lib/liqOverlay';
 import { market, useTicker, watchLive } from '../lib/market';
 import { marketCap, useSupply } from '../lib/mcap';
 import { reconnectingWs } from '../lib/ws';
-import { INTERVAL_LABEL, INTERVALS, isSpotInterval, meta as coinMeta, pairParts, useMyCoins, type Coin, type Interval, isBybitSymbol, pairScale, plainName, isPair } from '../lib/symbols';
+import { INTERVAL_LABEL, INTERVAL_MS, INTERVALS, isSpotInterval, meta as coinMeta, pairParts, useMyCoins, type Coin, type Interval, isBybitSymbol, pairScale, plainName, isPair } from '../lib/symbols';
 import { CoinSearch } from '../components/CoinSearch';
 import { alpha, BG, BORDER, DOWN, GRID, MONO, MUTED, toChartTime, UP } from '../lib/theme';
 import { computeIndicator, DEFAULT_INDICATORS, IND_DEFS, indLabel, knownSpecs, makeSpec, PALETTE, searchIndicators, type IndSpec, type IndType, saveDefaultIndicators, resetDefaultIndicators } from '../lib/indicators';
@@ -53,6 +55,11 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
   const [vsSearch, setVsSearch] = useState(false);
   const basePart = pairParts(coin)?.[0] ?? coin;
   const aboutOpen = !!win.props.about;
+  // premarket / after-hours only mean something for US stocks and indexes, on hourly candles or less
+  const sessionAsset = !isPair(coin) && ['stock', 'index'].includes(coinMeta(coin).asset);
+  const sessionTf = INTERVAL_MS[interval] <= 3_600_000;
+  const sessionsOn = !!win.props.sessions && sessionAsset && sessionTf;
+  useEffect(() => sessionsRef.current?.setVisible(sessionsOn), [sessionsOn]);
   const coinButtons = myCoins.includes(coin) ? myCoins : [...myCoins, coin];
 
   const [searchOpen, setSearchOpen] = useState(false);
@@ -83,6 +90,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
   const [source, setSource] = useState('Binance Perp');
   const applyIndRef = useRef<(full: boolean) => void>(() => {});
   const liqLinesRef = useRef<LiqLinesPrimitive | null>(null);
+  const sessionsRef = useRef<SessionsPrimitive | null>(null);
   const coinRef = useRef(coin);
   coinRef.current = coin;
   const intervalRef = useRef(interval);
@@ -152,6 +160,30 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
     });
     candles.attachPrimitive(liqLines);
     liqLinesRef.current = liqLines;
+
+    // US market sessions (premarket / after-hours), for stocks — the "Sessions" button
+    const sessions = new SessionsPrimitive({
+      timeToX: (ms) => {
+        const cs = dataRef.current.candles;
+        if (!cs.length || ms < cs[0].time) return null;
+        let lo = 0;
+        let hi = cs.length - 1;
+        while (lo < hi) {
+          const mid = (lo + hi + 1) >> 1;
+          if (cs[mid].time <= ms) lo = mid;
+          else hi = mid - 1;
+        }
+        const step = INTERVAL_MS[intervalRef.current];
+        return chart.timeScale().logicalToCoordinate((lo + (ms - cs[lo].time) / step) as Logical);
+      },
+      range: () => {
+        const cs = dataRef.current.candles;
+        if (!cs.length) return null;
+        return { from: cs[0].time, to: cs[cs.length - 1].time + INTERVAL_MS[intervalRef.current] * 40 };
+      },
+    });
+    candles.attachPrimitive(sessions);
+    sessionsRef.current = sessions;
 
     // drawing tools; bars with volume feed the volume profiles and anchored VWAP
     let barsCache: { key: string; bars: { time: UTCTimestamp; open: number; high: number; low: number; close: number; volume: number }[] } = { key: '', bars: [] };
@@ -570,6 +602,21 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
           About
         </button>
       </div>
+      {sessionAsset && (
+        <div className="seg">
+          <button
+            className={`sessions-btn ${win.props.sessions ? 'on' : ''}`}
+            onClick={() => setWinProps(win.id, { sessions: !win.props.sessions })}
+            title={
+              sessionTf
+                ? 'Premarket (04:00–09:30 New York, orange) and after-hours (16:00–20:00, blue), with lines at the open and the close'
+                : 'Premarket / after-hours shading shows on 1h candles and below'
+            }
+          >
+            Sessions
+          </button>
+        </div>
+      )}
       <div className="seg">
         <button className={`vs-btn ${vsSearch || pairParts(coin) ? 'on' : ''}`} onClick={() => setVsSearch((v) => !v)} title={`Compare: price ${plainName(basePart)} in any other coin (ratio chart)`}>
           {pairParts(coin) ? `vs ${plainName(pairParts(coin)![1])}` : 'vs'}
