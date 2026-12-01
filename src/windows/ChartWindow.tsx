@@ -19,11 +19,12 @@ import { AboutPanel } from '../components/AboutPanel';
 import { DrawStyleBar, DrawToolbar } from '../components/DrawToolbar';
 import { LiqLinesPrimitive } from '../lib/liqLines';
 import { SessionsPrimitive } from '../lib/sessions';
+import { useStore } from '../lib/store';
 import { LIQ_LINE_MIN, LIQ_LINES_ALL_MAX, liqOverlay } from '../lib/liqOverlay';
 import { market, useTicker, watchLive } from '../lib/market';
 import { marketCap, useSupply } from '../lib/mcap';
 import { reconnectingWs } from '../lib/ws';
-import { INTERVAL_LABEL, INTERVAL_MS, INTERVALS, isSpotInterval, meta as coinMeta, pairParts, useMyCoins, type Coin, type Interval, isBybitSymbol, pairScale, plainName, isPair } from '../lib/symbols';
+import { coinsStore, INTERVAL_LABEL, INTERVAL_MS, INTERVALS, isSpotInterval, meta as coinMeta, pairParts, useMyCoins, type Coin, type Interval, isBybitSymbol, pairScale, plainName, isPair } from '../lib/symbols';
 import { CoinSearch } from '../components/CoinSearch';
 import { alpha, BG, BORDER, DOWN, GRID, MONO, MUTED, toChartTime, UP } from '../lib/theme';
 import { computeIndicator, DEFAULT_INDICATORS, IND_DEFS, indLabel, knownSpecs, makeSpec, PALETTE, searchIndicators, type IndSpec, type IndType, saveDefaultIndicators, resetDefaultIndicators } from '../lib/indicators';
@@ -48,6 +49,8 @@ interface Legend {
 export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
   const coin = (win.props.coin ?? 'BTC') as Coin;
   const interval = (win.props.interval ?? '1h') as Interval;
+  // re-render once the coin list has loaded: it knows the price's decimals
+  useStore(coinsStore, (st) => st.searchable.length);
   const meta = coinMeta(coin);
   const myCoins = useMyCoins();
   const [coinSearch, setCoinSearch] = useState(false);
@@ -181,6 +184,8 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
         if (!cs.length) return null;
         return { from: cs[0].time, to: cs[cs.length - 1].time + INTERVAL_MS[intervalRef.current] * 40 };
       },
+      candles: () => dataRef.current.candles,
+      fmtPrice: (p) => fmtPrice(coinRef.current, p),
     });
     candles.attachPrimitive(sessions);
     sessionsRef.current = sessions;
@@ -376,6 +381,13 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
     setLegend((l) => (l ? { ...l } : l));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [specsKey]);
+
+  // the right number of decimals as soon as they're known (the coin list can arrive after the chart)
+  const knownDecimals = isPair(coin) ? null : meta.priceDecimals;
+  useEffect(() => {
+    if (knownDecimals == null) return;
+    seriesRef.current?.candles.applyOptions({ priceFormat: { type: 'price', precision: knownDecimals, minMove: 1 / 10 ** knownDecimals } });
+  }, [coin, knownDecimals]);
 
   /* ---- load data + live stream on coin/interval change ---- */
   useEffect(() => {
@@ -602,21 +614,6 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
           About
         </button>
       </div>
-      {sessionAsset && (
-        <div className="seg">
-          <button
-            className={`sessions-btn ${win.props.sessions ? 'on' : ''}`}
-            onClick={() => setWinProps(win.id, { sessions: !win.props.sessions })}
-            title={
-              sessionTf
-                ? 'Premarket (04:00–09:30 New York, orange) and after-hours (16:00–20:00, blue), with lines at the open and the close'
-                : 'Premarket / after-hours shading shows on 1h candles and below'
-            }
-          >
-            Sessions
-          </button>
-        </div>
-      )}
       <div className="seg">
         <button className={`vs-btn ${vsSearch || pairParts(coin) ? 'on' : ''}`} onClick={() => setVsSearch((v) => !v)} title={`Compare: price ${plainName(basePart)} in any other coin (ratio chart)`}>
           {pairParts(coin) ? `vs ${plainName(pairParts(coin)![1])}` : 'vs'}
@@ -797,6 +794,19 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
           />
         )}
         {searchOpen && <IndicatorSearch active={specs} onAdd={addIndicator} onRemove={(id) => setSpecs(specs.filter((x) => x.id !== id))} onClose={() => setSearchOpen(false)} />}
+        {sessionAsset && (
+          <button
+            className={`pm-toggle ${win.props.sessions ? 'on' : ''} ${sessionTf ? '' : 'off-tf'}`}
+            onClick={() => setWinProps(win.id, { sessions: !win.props.sessions })}
+            title={
+              sessionTf
+                ? `Premarket ${win.props.sessions ? 'on' : 'off'} — lines at the premarket high and low and the previous close, with their prices; premarket (04:00–09:30 New York) shaded orange, after-hours (16:00–20:00) blue`
+                : 'Premarket lines show on 1h candles and below'
+            }
+          >
+            PM
+          </button>
+        )}
         {loading && !error && <div className="chart-overlay">Loading {coin}…</div>}
         {error && <div className="chart-overlay err">{error}</div>}
       </div>

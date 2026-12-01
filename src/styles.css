@@ -2788,3 +2788,36 @@ body.dock-target .dock-hint {
   opacity: 0.45;
   transition: opacity 0.1s;
 }
+
+/* premarket toggle, in the chart's bottom-right corner (where the price and time scales meet) */
+.pm-toggle {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  z-index: 3;
+  height: 19px;
+  min-width: 34px;
+  padding: 0 6px;
+  border: 1px solid var(--line-2);
+  border-radius: 3px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font: 700 10px var(--mono, monospace);
+  letter-spacing: 0.04em;
+  cursor: pointer;
+}
+.pm-toggle:hover {
+  color: var(--text);
+  border-color: #ffa028;
+}
+.pm-toggle.on {
+  color: #000;
+  background: #ffa028;
+  border-color: #ffa028;
+}
+.pm-toggle.off-tf {
+  opacity: 0.45;
+}
+.chart-wrap.about-open .pm-toggle {
+  right: 284px;
+}

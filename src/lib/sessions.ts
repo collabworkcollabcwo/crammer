@@ -3,7 +3,7 @@
  * premarket 04:00–09:30 and after-hours 16:00–20:00 are shaded, with a line at the 09:30 open and the
  * 16:00 close. Weekends get nothing. Exchange holidays aren't known, so a holiday still shows its bands.
  */
-import type { IPrimitivePaneRenderer, IPrimitivePaneView, ISeriesPrimitive, SeriesAttachedParameter, Time } from 'lightweight-charts';
+import type { IPrimitivePaneRenderer, IPrimitivePaneView, ISeriesApi, ISeriesPrimitive, ISeriesPrimitiveAxisView, SeriesAttachedParameter, SeriesType, Time } from 'lightweight-charts';
 import { MONO } from './theme';
 
 type DrawTarget = Parameters<IPrimitivePaneRenderer['draw']>[0];
@@ -13,7 +13,22 @@ export interface SessionsHost {
   timeToX: (ms: number) => number | null;
   /** the loaded history, ms */
   range: () => { from: number; to: number } | null;
+  /** the loaded candles (time = open time, ms), oldest first */
+  candles: () => readonly { time: number; high: number; low: number; close: number }[];
+  fmtPrice: (p: number) => string;
 }
+
+/** A price level drawn from `from` (ms) to the right edge, with its price on the price scale. */
+interface Level {
+  price: number;
+  from: number;
+  label: string;
+  color: string;
+  dashed: boolean;
+}
+
+const PM_COLOR = '#ffa028';
+const CLOSE_COLOR = '#5a8cff';
 
 const PRE = 'rgba(255, 160, 40, 0.08)';
 const POST = 'rgba(90, 140, 255, 0.09)';
@@ -53,24 +68,87 @@ export function sessionsBetween(from: number, to: number): Session[] {
   return out;
 }
 
+/**
+ * The latest premarket's high and low (04:00–09:30 New York, live while it is running) and the close
+ * before it (16:00 the previous trading day) — the levels the open gaps from.
+ */
+export function premarketLevels(candles: readonly { time: number; high: number; low: number; close: number }[], sessions: Session[]): Level[] {
+  if (!candles.length) return [];
+  const last = candles[candles.length - 1].time;
+  const idx = sessions.findLastIndex((s) => s.pre <= last);
+  if (idx < 0) return [];
+  const s = sessions[idx];
+  const out: Level[] = [];
+  let hi = -Infinity;
+  let lo = Infinity;
+  for (let i = candles.length - 1; i >= 0 && candles[i].time >= s.pre; i--) {
+    const c = candles[i];
+    if (c.time >= s.open) continue;
+    hi = Math.max(hi, c.high);
+    lo = Math.min(lo, c.low);
+  }
+  if (hi > -Infinity) {
+    out.push({ price: hi, from: s.pre, label: 'PM High', color: PM_COLOR, dashed: false });
+    out.push({ price: lo, from: s.pre, label: 'PM Low', color: PM_COLOR, dashed: false });
+  }
+  const prev = sessions[idx - 1];
+  if (prev && candles[0].time < prev.close) {
+    // the candle that was trading at 16:00
+    let j = candles.length - 1;
+    while (j > 0 && candles[j].time >= prev.close) j--;
+    out.push({ price: candles[j].close, from: prev.close, label: 'Prev close', color: CLOSE_COLOR, dashed: true });
+  }
+  return out;
+}
+
 export class SessionsPrimitive implements ISeriesPrimitive<Time> {
   private on = false;
   private request: (() => void) | null = null;
+  private series: ISeriesApi<SeriesType> | null = null;
   private host: SessionsHost;
   private cache = { key: '', list: [] as Session[] };
+  private levels: Level[] = [];
   constructor(host: SessionsHost) {
     this.host = host;
   }
   attached(p: SeriesAttachedParameter<Time>) {
     this.request = p.requestUpdate;
+    this.series = p.series;
   }
   detached() {
     this.request = null;
+    this.series = null;
   }
   setVisible(on: boolean) {
     if (on === this.on) return;
     this.on = on;
     this.request?.();
+  }
+
+  private sessions(): Session[] {
+    const r = this.host.range();
+    if (!r) return [];
+    const key = `${r.from}-${r.to}`;
+    if (this.cache.key !== key) this.cache = { key, list: sessionsBetween(r.from, r.to) };
+    return this.cache.list;
+  }
+
+  updateAllViews() {
+    this.levels = this.on ? premarketLevels(this.host.candles(), this.sessions()) : [];
+  }
+
+  /** the levels' prices on the price scale, like the EMA labels */
+  priceAxisViews(): readonly ISeriesPrimitiveAxisView[] {
+    const s = this.series;
+    if (!s) return [];
+    return this.levels.map((l) => ({
+      coordinate: () => s.priceToCoordinate(l.price) ?? -100,
+      text: () => this.host.fmtPrice(l.price),
+      textColor: () => '#000',
+      backColor: () => l.color,
+      visible: () => true,
+      tickVisible: () => true,
+    }));
   }
 
   paneViews(): readonly IPrimitivePaneView[] {
@@ -81,8 +159,8 @@ export class SessionsPrimitive implements ISeriesPrimitive<Time> {
         renderer: () => ({
           draw(target: DrawTarget) {
             if (!self.on) return;
-            const r = self.host.range();
-            if (!r) return;
+            const list = self.sessions();
+            if (!list.length) return;
             target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
               const W = mediaSize.width;
               const H = mediaSize.height;
@@ -111,13 +189,42 @@ export class SessionsPrimitive implements ISeriesPrimitive<Time> {
                 ctx.lineTo(Math.round(xt) + 0.5, H);
                 ctx.stroke();
               };
-              const key = `${r.from}-${r.to}`;
-              if (self.cache.key !== key) self.cache = { key, list: sessionsBetween(r.from, r.to) };
-              for (const s of self.cache.list) {
+              for (const s of list) {
                 band(s.pre, s.open, PRE, 'PRE', OPEN_LINE);
                 band(s.close, s.post, POST, 'POST', CLOSE_LINE);
                 line(s.open, OPEN_LINE);
                 line(s.close, CLOSE_LINE);
+              }
+            });
+          },
+        }),
+      },
+      {
+        // the price levels go over the candles, like an EMA
+        zOrder: () => 'normal',
+        renderer: () => ({
+          draw(target: DrawTarget) {
+            const s = self.series;
+            if (!self.on || !s || !self.levels.length) return;
+            target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
+              const W = mediaSize.width;
+              ctx.font = `600 10px ${MONO}`;
+              ctx.textBaseline = 'bottom';
+              for (const l of self.levels) {
+                const y = s.priceToCoordinate(l.price);
+                if (y == null) continue;
+                const x0 = Math.max(0, self.host.timeToX(l.from) ?? 0);
+                if (x0 >= W) continue;
+                const yy = Math.round(y) + 0.5;
+                ctx.strokeStyle = l.color;
+                ctx.lineWidth = 1.5;
+                ctx.setLineDash(l.dashed ? [6, 4] : []);
+                ctx.beginPath();
+                ctx.moveTo(x0, yy);
+                ctx.lineTo(W, yy);
+                ctx.stroke();
+                ctx.fillStyle = l.color;
+                ctx.fillText(`${l.label} ${self.host.fmtPrice(l.price)}`, x0 + 4, yy - 2);
               }
               ctx.setLineDash([]);
             });
