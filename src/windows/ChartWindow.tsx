@@ -8,7 +8,6 @@ import {
   LineStyle,
   type IChartApi,
   type ISeriesApi,
-  type Logical,
   type UTCTimestamp,
 } from 'lightweight-charts';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -175,26 +174,8 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
     candles.attachPrimitive(liqLines);
     liqLinesRef.current = liqLines;
 
-    // US market sessions (premarket / after-hours), for stocks — the "Sessions" button
+    // the stock's real exchange price (premarket / after-hours / regular) — the PM toggle
     const sessions = new SessionsPrimitive({
-      timeToX: (ms) => {
-        const cs = dataRef.current.candles;
-        if (!cs.length || ms < cs[0].time) return null;
-        let lo = 0;
-        let hi = cs.length - 1;
-        while (lo < hi) {
-          const mid = (lo + hi + 1) >> 1;
-          if (cs[mid].time <= ms) lo = mid;
-          else hi = mid - 1;
-        }
-        const step = INTERVAL_MS[intervalRef.current];
-        return chart.timeScale().logicalToCoordinate((lo + (ms - cs[lo].time) / step) as Logical);
-      },
-      range: () => {
-        const cs = dataRef.current.candles;
-        if (!cs.length) return null;
-        return { from: cs[0].time, to: cs[cs.length - 1].time + INTERVAL_MS[intervalRef.current] * 40 };
-      },
       fmtPrice: (p) => fmtPrice(coinRef.current, p),
     });
     candles.attachPrimitive(sessions);
@@ -810,7 +791,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
             onClick={() => setWinProps(win.id, { sessions: !win.props.sessions })}
             title={
               sessionTf
-                ? `Premarket ${win.props.sessions ? 'on' : 'off'} — a line at the stock's real price on its exchange right now (premarket, after-hours or regular; updated every 30 seconds), and the premarket (04:00–09:30 New York) and after-hours (16:00–20:00) hours faintly shaded`
+                ? `Premarket ${win.props.sessions ? 'on' : 'off'} — a line at the stock's real price on its exchange right now (premarket, after-hours or regular), updated every 30 seconds`
                 : 'Premarket lines show on 1h candles and below'
             }
           >
