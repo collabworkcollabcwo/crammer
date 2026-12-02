@@ -10,7 +10,7 @@ import { WindowFrame } from './WindowFrame';
 import { setWinProps, type Win } from './workspace';
 
 const AXIS_W = 66;
-const PROF_W = 132;
+const PROF_W = 150;
 const TIME_H = 22;
 const BG = '#05070b';
 const UP = '#e9eef5';
@@ -359,6 +359,40 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
         ctx.fillStyle = priceOf(k) > ref ? `rgba(61,220,151,${a})` : `rgba(255,92,122,${a})`;
         ctx.fillRect(profX + 2, yOf(priceOf(k)) - bh / 2, len, Math.max(1, bh - 0.4));
       }
+
+      // the biggest clusters in view, with how much is waiting there — readable without hovering
+      const peaks: { usd: number; y: number; up: boolean }[] = [];
+      for (let k = kLo; k <= kHi; k++) {
+        const v = map.cells[last + k];
+        if (!max || v < max * 0.18) continue;
+        let top = true;
+        for (let j = Math.max(0, k - 4); j <= Math.min(BUCKETS - 1, k + 4) && top; j++) if (j !== k && map.cells[last + j] > v) top = false;
+        if (!top) continue;
+        let usd = 0;
+        for (let j = Math.max(0, k - 3); j <= Math.min(BUCKETS - 1, k + 3); j++) usd += map.cells[last + j];
+        peaks.push({ usd, y: yOf(priceOf(k)), up: priceOf(k) > ref });
+      }
+      peaks.sort((x, y) => y.usd - x.usd);
+      const placed: number[] = [];
+      ctx.font = `700 10px ${MONO}`;
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'right';
+      for (const pk of peaks) {
+        if (placed.length >= 10) break;
+        if (pk.y < 24 || pk.y > plotH - 16) continue; // clear of the totals at the top and bottom
+        if (placed.some((y) => Math.abs(y - pk.y) < 14)) continue;
+        placed.push(pk.y);
+        const text = fmtUsd(pk.usd);
+        const w = ctx.measureText(text).width + 10;
+        const xr = profX + PROF_W - 4;
+        ctx.fillStyle = 'rgba(5,7,11,0.8)';
+        ctx.beginPath();
+        ctx.roundRect(xr - w, pk.y - 7.5, w, 15, 3);
+        ctx.fill();
+        ctx.fillStyle = pk.up ? SHORT_C : LONG_C;
+        ctx.fillText(text, xr - 5, pk.y + 0.5);
+      }
+      ctx.textAlign = 'left';
       ctx.restore();
       if (price && mag) {
         ctx.font = `600 10px ${MONO}`;
