@@ -160,12 +160,18 @@ function VolCard({ coin, tf, stats, avgDaily }: { coin: Coin; tf: Interval; stat
         </div>
       </div>
 
-      <div className="flow" title="Aggressive (taker) buy vs sell volume in this bar">
-        <div className="flow-buy" style={{ width: `${cur.takerBuyPct}%` }}>
-          Buy {cur.takerBuyPct.toFixed(0)}%
+      {Number.isFinite(cur.takerBuyPct) ? (
+        <div className="flow" title="Aggressive (taker) buy vs sell volume in this bar">
+          <div className="flow-buy" style={{ width: `${cur.takerBuyPct}%` }}>
+            Buy {cur.takerBuyPct.toFixed(0)}%
+          </div>
+          <div className="flow-sell">Sell {(100 - cur.takerBuyPct).toFixed(0)}%</div>
         </div>
-        <div className="flow-sell">Sell {(100 - cur.takerBuyPct).toFixed(0)}%</div>
-      </div>
+      ) : (
+        <div className="flow muted small" title="This exchange doesn't report aggressive buy vs sell volume">
+          Buy / sell split not reported for this market
+        </div>
+      )}
 
       <div className="vb-section-label">
         Last {stats.length} bars · <b className="bright">{counts.good ?? 0} confirmed</b> · <span className="tone-warn">{counts.warn ?? 0} warning</span> ·{' '}

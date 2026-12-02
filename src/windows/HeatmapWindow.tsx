@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { LOOKBACK_LABEL } from '../lib/volume';
 import { CHANGE_CAP, CHANGE_TF_LABEL, CHANGE_TFS, changePct, ensureChanges, keepVolumesFresh, useChangesProgress, volumeOver, type ChangeTf } from '../lib/changes';
 import { EMA_COINS, EMA_TF_LABEL, EMA_TFS, emaCoins, emaGap, TREND_BARS, useEmaProgress, watchEma, type EmaState, type EmaTf } from '../lib/emaScan';
 import { fmtPct, fmtPrice, fmtUsd } from '../lib/format';
 import { mix, useSize } from '../lib/hooks';
-import { liqTotals, market } from '../lib/market';
+import { fundingText, liqTotals, market } from '../lib/market';
 import { marketCap, useSupply } from '../lib/mcap';
 import { NOT_MOVERS, topMovers } from '../lib/movers';
 import { createStore, useStore } from '../lib/store';
@@ -128,24 +129,7 @@ export function HeatmapWindow({ win, focused }: { win: Win; focused: boolean }) 
   const toolbar = (
     <>
       <ViewTabs view={view} onPick={(v) => setWinProps(win.id, { tab: v })} />
-      {view === 'ema' && (
-        <div className="seg">
-          {EMA_MODES.map((m) => (
-            <button key={m.id} className={emaMode === m.id ? 'on' : ''} title={m.title} onClick={() => setEmaMode(m.id)}>
-              {m.label}
-            </button>
-          ))}
-        </div>
-      )}
-      {view === 'ema' ? (
-        <div className="seg map-tf" title="Chart timeframe the 200 EMA is taken from">
-          {EMA_TFS.map((t) => (
-            <button key={t} className={emaTf === t ? 'on' : ''} onClick={() => setEmaTf(t)}>
-              {EMA_TF_LABEL[t]}
-            </button>
-          ))}
-        </div>
-      ) : (
+      {view !== 'ema' && (
         <div className="seg map-tf" title="Timeframe: everything on the map is measured over this window">
           {CHANGE_TFS.map((t) => (
             <button key={t} className={tf === t ? 'on' : ''} onClick={() => setTf(t)}>
@@ -159,7 +143,26 @@ export function HeatmapWindow({ win, focused }: { win: Win; focused: boolean }) 
 
   return (
     <WindowFrame win={win} focused={focused} code="HM" title={`${VIEWS.find((v) => v.id === view)!.name} · ${view === 'ema' ? EMA_TF_LABEL[emaTf] : CHANGE_TF_LABEL[tf]}`} toolbar={toolbar}>
-      <div className="hm hm-map" ref={bodyRef} onMouseLeave={() => setHover(null)}>
+      {view === 'ema' && (
+        // the 200 EMA view has two rows of choices: they get their own bar, so none is pushed out of sight
+        <div className="hm-subbar">
+          <div className="seg map-tf" title="Chart timeframe the 200 EMA is taken from">
+            {EMA_TFS.map((t) => (
+              <button key={t} className={emaTf === t ? 'on' : ''} onClick={() => setEmaTf(t)}>
+                {EMA_TF_LABEL[t]}
+              </button>
+            ))}
+          </div>
+          <div className="seg">
+            {EMA_MODES.map((m) => (
+              <button key={m.id} className={emaMode === m.id ? 'on' : ''} title={m.title} onClick={() => setEmaMode(m.id)}>
+                {m.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      <div className={`hm hm-map ${view === 'ema' ? 'below-subbar' : ''}`} ref={bodyRef} onMouseLeave={() => setHover(null)}>
         {focus ? (
           <AssetDetail coin={focus} onBack={() => setFocus(null)} pct={changePct(focus, tf, tickers[focus])} tfLabel={CHANGE_TF_LABEL[tf]} />
         ) : (
@@ -356,8 +359,8 @@ function MarketMap({ w, h, view, tf, emaTf, emaMode, setHover, onFocus, limit, a
   }, [tf, view]);
   // the 200 EMA of a timeframe is loaded, and rolled forward at each candle close, while its view is open
   useEffect(() => (isEma ? watchEma(emaTf) : undefined), [isEma, emaTf]);
-  // volumes are refreshed once a minute while a view that shows them is open
-  useEffect(() => (view === 'volume' || view === 'mcap' ? keepVolumesFresh(tf) : undefined), [view, tf]);
+  // volumes are kept fresh while a view that shows them (size or tooltip) is open
+  useEffect(() => (['volume', 'mcap', 'gainers', 'losers'].includes(view) ? keepVolumesFresh(tf) : undefined), [view, tf]);
 
   const rects = useMemo(() => {
     let coins: Coin[];
@@ -507,7 +510,7 @@ function MarketMap({ w, h, view, tf, emaTf, emaMode, setHover, onFocus, limit, a
                     { k: gap.pct >= 0 ? 'Price above EMA by' : 'Price below EMA by', v: fmtPct(Math.abs(gap.pct), 2, false), cls: gap.pct >= 0 ? 'up' : 'down' },
                     { k: `${TREND_BARS} candles ago`, v: gap.prevPct == null ? '—' : `${gap.prevPct >= 0 ? 'above' : 'below'} by ${fmtPct(Math.abs(gap.prevPct), 2, false)}` },
                     { k: 'Heading', v: STATE_TEXT[gap.state](gap.pct >= 0) },
-                    { k: 'Volume vs avg candle', v: `${gap.rvol.toFixed(2)}×`, cls: gap.rvol >= SPIKE_RVOL ? 'up' : undefined },
+                    { k: `RVOL (this candle vs ${LOOKBACK_LABEL[emaTf]})`, v: `${gap.rvol.toFixed(2)}×`, cls: gap.rvol >= SPIKE_RVOL ? 'up' : undefined },
                   );
                 } else if (tf !== '24h') lines.push({ k: `${tfName} change`, v: pctText, cls: (pct ?? 0) >= 0 ? 'up' : 'down' });
                 lines.push({ k: '24h change', v: fmtPct(d), cls: d >= 0 ? 'up' : 'down' });
@@ -519,13 +522,13 @@ function MarketMap({ w, h, view, tf, emaTf, emaMode, setHover, onFocus, limit, a
                     lines.push({ k: 'Bought', v: `${fmtUsd(vol.buy)} (${((vol.buy / vol.usd) * 100).toFixed(0)}%)`, cls: 'up' }, { k: 'Sold', v: `${fmtUsd(vol.usd - vol.buy)} (${(100 - (vol.buy / vol.usd) * 100).toFixed(0)}%)`, cls: 'down' });
                   }
                 }
-                lines.push({ k: 'Market cap', v: fmtUsd(mc) }, { k: 'Funding 8h', v: f ? `${(f.rate * 100).toFixed(4)}%` : '—', cls: f && f.rate < 0 ? 'down' : undefined });
+                lines.push({ k: 'Market cap', v: fmtUsd(mc) }, { k: 'Funding', v: fundingText(f), cls: f && f.rate < 0 ? 'down' : undefined });
                 setHover({ x: e.clientX - box.left, y: e.clientY - box.top, title: `${r.coin}${meta(r.coin).name !== r.coin ? ` · ${meta(r.coin).name}` : ''}`, lines });
               }}
             >
               {r.w > 26 && r.h > 16 && (
                 <div className="map-label" style={{ fontSize: fs }}>
-                  <b>{r.coin.replace(/^1000/, '')}</b>
+                  <b>{r.coin}</b>
                   {r.h >= (fs + headFs) * 1.12 + 2 && r.w > 30 && <span style={{ fontSize: headFs }}>{headline}</span>}
                   {volText && <i style={{ fontSize: volFs }}>{volText}</i>}
                   {big && roomForSecond && <i style={{ fontSize: Math.max(9, fs * 0.45) }}>{second}</i>}

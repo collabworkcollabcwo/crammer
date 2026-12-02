@@ -3,15 +3,20 @@
  * free public API (no key) and market cap = supply × live Binance price.
  */
 import { createStore, useStore } from './store';
-import { setCoinNames, type Coin } from './symbols';
+import { meta, setCoinNames, unitMult, type Coin } from './symbols';
 
 interface McapState {
   /** circulating supply by ticker, e.g. { BTC: 20117925 } */
   supply: Record<string, number>;
+  /** the price the source had for that ticker — a ticker shared by two unrelated coins shows up as a
+   *  price that doesn't match the exchange's, and then no market cap is shown */
+  ref: Record<string, number>;
   loaded: boolean;
 }
 
-export const mcapStore = createStore<McapState>({ supply: {}, loaded: false });
+export const mcapStore = createStore<McapState>({ supply: {}, ref: {}, loaded: false });
+/** the exchange price and the source's price for the same ticker must roughly agree */
+const samePrice = (ref: number | undefined, live: number) => !!ref && live > 0 && ref / live > 0.6 && ref / live < 1.6;
 export const useSupply = () => useStore(mcapStore, (s) => s.supply);
 
 const PAGES = 2; // top 500 coins
@@ -34,10 +39,12 @@ const gaveUp = new Set<string>();
  * result only counts when its price agrees with the price on the exchange.
  */
 async function loadMissing() {
-  const have = mcapStore.get().supply;
+  const { supply: have, ref } = mcapStore.get();
   const todo = listed()
     .map((l) => ({ ...l, ...baseOf(l.coin) }))
-    .filter((l) => l.price > 0 && !(l.base in have) && !gaveUp.has(l.base) && /^[A-Z0-9]+$/.test(l.base))
+    .filter((l) => meta(l.coin).asset === 'crypto')
+    // not known yet, or known for a different coin with the same ticker
+    .filter((l) => l.price > 0 && (!(l.base in have) || !samePrice(ref[l.base], l.price / l.mult)) && !gaveUp.has(l.base) && /^[A-Z0-9]+$/.test(l.base))
     .sort((a, b) => b.vol - a.vol);
   for (let i = 0; i < todo.length; i += LOOKUP_CHUNK) {
     const chunk = todo.slice(i, i + LOOKUP_CHUNK);
@@ -46,19 +53,20 @@ async function loadMissing() {
       if (!res.ok) return; // rate-limited — the rest is picked up on the next pass
       const rows = (await res.json()) as Row[];
       const supply: Record<string, number> = {};
+      const refs: Record<string, number> = {};
       const names: Record<string, string> = {};
       for (const want of chunk) {
-        const r = rows.find((x) => x.symbol?.toUpperCase() === want.base);
-        const sup = r ? supplyOf(r) : 0;
-        const ratio = r?.current_price ? r.current_price / (want.price / want.mult) : 0;
-        if (r && sup > 0 && ratio > 0.6 && ratio < 1.6) {
-          supply[want.base] = sup;
+        // every coin with this ticker, the one whose price matches the exchange's
+        const r = rows.find((x) => x.symbol?.toUpperCase() === want.base && supplyOf(x) > 0 && samePrice(x.current_price ?? undefined, want.price / want.mult));
+        if (r) {
+          supply[want.base] = supplyOf(r);
+          refs[want.base] = r.current_price!;
           names[want.base] = r.name;
         } else gaveUp.add(want.base);
       }
       if (Object.keys(supply).length) {
         setCoinNames(names);
-        mcapStore.set((s) => ({ supply: { ...s.supply, ...supply } }));
+        mcapStore.set((s) => ({ supply: { ...s.supply, ...supply }, ref: { ...s.ref, ...refs } }));
       }
     } catch {
       return;
@@ -69,6 +77,7 @@ async function loadMissing() {
 
 async function load() {
   const supply: Record<string, number> = {};
+  const ref: Record<string, number> = {};
   const names: Record<string, string> = {};
   for (let page = 1; page <= PAGES; page++) {
     try {
@@ -80,8 +89,9 @@ async function load() {
         // the list is sorted by market cap, so on a ticker clash the biggest coin wins
         if (!sym || sym in supply) continue;
         const sup = supplyOf(r);
-        if (sup > 0) {
+        if (sup > 0 && r.current_price) {
           supply[sym] = sup;
+          ref[sym] = r.current_price;
           names[sym] = r.name;
         }
       }
@@ -91,10 +101,10 @@ async function load() {
     await new Promise((r) => setTimeout(r, 1500)); // be gentle with the free tier
   }
   // CoinGecko's free API refuses busy periods: CoinPaprika (free, no key) has market caps for the top 1000 too
-  if (Object.keys(supply).length < 100) await coinpaprika(supply, names).catch(() => {});
+  if (Object.keys(supply).length < 100) await coinpaprika(supply, ref, names).catch(() => {});
   if (Object.keys(supply).length) {
     setCoinNames(names);
-    mcapStore.set((s) => ({ supply: { ...s.supply, ...supply }, loaded: true }));
+    mcapStore.set((s) => ({ supply: { ...s.supply, ...supply }, ref: { ...s.ref, ...ref }, loaded: true }));
   } else if (!mcapStore.get().loaded) {
     // nothing from either: try again in a minute rather than in half an hour
     setTimeout(load, 60_000);
@@ -104,7 +114,7 @@ async function load() {
 }
 
 /** Circulating supply = market cap / price, for the 1000 biggest coins on CoinPaprika. */
-async function coinpaprika(supply: Record<string, number>, names: Record<string, string>) {
+async function coinpaprika(supply: Record<string, number>, ref: Record<string, number>, names: Record<string, string>) {
   const res = await fetch('https://api.coinpaprika.com/v1/tickers?quotes=USD&limit=1000');
   if (!res.ok) return;
   const rows = (await res.json()) as { symbol: string; name: string; quotes?: { USD?: { market_cap?: number; price?: number } } }[];
@@ -114,6 +124,7 @@ async function coinpaprika(supply: Record<string, number>, names: Record<string,
     // the list is sorted by rank, so on a ticker clash the biggest coin wins
     if (!sym || sym in supply || !q?.market_cap || !q.price) continue;
     supply[sym] = q.market_cap / q.price;
+    ref[sym] = q.price;
     names[sym] = r.name;
   }
 }
@@ -129,17 +140,24 @@ export function startMcap(listedCoins: Listed = () => []) {
   setInterval(() => mcapStore.get().loaded && loadMissing(), 3 * 60_000);
 }
 
-/** Binance quotes some small coins per 1000 / per million units (1000PEPE, 1MBABYDOGE). */
+/** Binance quotes some small coins per 1000 / 10 000 / million units (1000PEPE, 1MBABYDOGE). */
 function baseOf(coin: Coin): { base: string; mult: number } {
-  const m = coin.match(/^(1000000|1000|1M)(.+)$/);
+  const m = coin.match(/^(1000000|10000|1000|1M)([A-Z].*)$/);
   if (!m) return { base: coin, mult: 1 };
-  return { base: m[2], mult: m[1] === '1000' ? 1e3 : 1e6 };
+  return { base: m[2], mult: unitMult(coin) };
 }
 
-/** Market cap in USD from the live price, or null when the coin's supply isn't known. */
+/**
+ * Market cap in USD from the live price, or null when it isn't known for sure: the coin's supply isn't
+ * known, the source's coin with that ticker is a different one (its price doesn't match), or it isn't a
+ * coin at all (a stock, index, commodity or currency perp has no crypto market cap).
+ */
 export function marketCap(supply: Record<string, number>, coin: Coin, price: number | undefined | null): number | null {
   if (!price) return null;
+  if (meta(coin).asset !== 'crypto') return null;
   const { base, mult } = baseOf(coin);
   const sup = supply[base];
-  return sup ? (sup * price) / mult : null;
+  if (!sup) return null;
+  if (!samePrice(mcapStore.get().ref[base], price / mult)) return null;
+  return (sup * price) / mult;
 }

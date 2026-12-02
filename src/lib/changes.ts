@@ -72,11 +72,21 @@ export function volumeOver(coin: Coin, tf: ChangeTf, ticker: Ticker | undefined)
   const [kind, n] = VOL_SRC[tf];
   const bars = series.get(coin)?.bars[kind];
   if (!bars || !bars.q.length) return null;
+  const len = bars.q.length;
   let usd = 0;
   let buy = 0;
-  for (let i = Math.max(0, bars.q.length - n); i < bars.q.length; i++) {
+  for (let i = Math.max(0, len - n); i < len; i++) {
     usd += bars.q[i];
     buy += bars.b[i];
+  }
+  // the newest bar is still running, so n bars only cover (n − 1 + how far it is) bar-lengths: add the
+  // part of the bar before them that still falls inside the window
+  const barMs = kind === '1m' ? 60_000 : 300_000;
+  const done = Math.min(1, Math.max(0, (Date.now() - bars.t[len - 1]) / barMs));
+  const before = len - n - 1;
+  if (before >= 0 && done < 1) {
+    usd += bars.q[before] * (1 - done);
+    buy += bars.b[before] * (1 - done);
   }
   return { usd, buy };
 }
@@ -188,11 +198,13 @@ async function refreshVolumes(kind: BarKind) {
   refreshing = false;
 }
 
-/** Keep a window's volumes fresh (one refresh a minute) while a volume view is open. Returns a stop function. */
+/** Keep a window's volumes fresh (now, then once a minute) while a view that shows them is open. Returns a stop function. */
 export function keepVolumesFresh(tf: ChangeTf): () => void {
   if (tf === '24h') return () => {};
   ensureChanges();
   const kind = VOL_SRC[tf][0];
+  // right away (the bars from the first load can be old), then once a minute
+  refreshVolumes(kind);
   const timer = setInterval(() => refreshVolumes(kind), 60_000);
   return () => clearInterval(timer);
 }

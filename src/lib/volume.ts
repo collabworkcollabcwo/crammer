@@ -47,7 +47,7 @@ export interface VolStat {
   rawQuoteVolume: number;
   avgQuoteVolume: number;
   movePct: number;
-  takerBuyPct: number; // 0..100
+  takerBuyPct: number; // 0..100, NaN when the exchange doesn't report aggressive buying
   verdict: Verdict;
   partial: boolean;
 }
@@ -62,7 +62,8 @@ export function volumeStats(candles: Candle[], interval: Interval, lookback = LO
   const body = (c: Candle) => Math.abs(c.close - c.open) / c.open;
   for (let i = 0; i < candles.length; i++) {
     const c = candles[i];
-    if (i >= lookback) {
+    // markets without volume (calculated ones like DXY, some indexes) get no verdict at all
+    if (i >= lookback && volSum > 0) {
       const avgVol = volSum / lookback;
       const avgBody = bodySum / lookback;
       const partial = !c.closed;
@@ -70,7 +71,7 @@ export function volumeStats(candles: Candle[], interval: Interval, lookback = LO
       const qv = c.quoteVolume / elapsed;
       const rvol = avgVol > 0 ? qv / avgVol : 0;
       const movePct = ((c.close - c.open) / c.open) * 100;
-      const takerBuyPct = c.quoteVolume > 0 ? (c.takerBuyQuote / c.quoteVolume) * 100 : 50;
+      const takerBuyPct = c.quoteVolume > 0 && Number.isFinite(c.takerBuyQuote) ? (c.takerBuyQuote / c.quoteVolume) * 100 : c.quoteVolume > 0 ? NaN : 50;
       out.push({
         time: c.time,
         rvol,
@@ -79,7 +80,7 @@ export function volumeStats(candles: Candle[], interval: Interval, lookback = LO
         avgQuoteVolume: avgVol,
         movePct,
         takerBuyPct,
-        verdict: classify(rvol, movePct, avgBody * 100, takerBuyPct),
+        verdict: classify(rvol, movePct, avgBody * 100, takerBuyPct, elapsed),
         partial,
       });
       volSum -= candles[i - lookback].quoteVolume;
@@ -108,13 +109,17 @@ export function verdictText(s: Pick<VolStat, 'verdict' | 'movePct'>) {
   return `${v.icon} ${v.label}${dir}`;
 }
 
-export function classify(rvol: number, movePct: number, avgBodyPct: number, takerBuyPct: number): Verdict {
+export function classify(rvol: number, movePct: number, avgBodyPct: number, takerBuyPct: number, elapsed = 1): Verdict {
   if (rvol < 0.7) return 'thin';
   if (rvol >= 1.3) {
-    if (Math.abs(movePct) < avgBodyPct * 0.35) return 'absorb';
-    const flowUp = takerBuyPct >= 50;
-    const priceUp = movePct >= 0;
-    if (flowUp !== priceUp && Math.abs(takerBuyPct - 50) > 2) return 'diverge';
+    // a candle that's only started hasn't had time to move: judge "barely moved" from halfway on
+    if (elapsed >= 0.5 && Math.abs(movePct) < avgBodyPct * 0.35) return 'absorb';
+    // unknown taker flow (Bybit / Hyperliquid) can't be checked against the candle
+    if (Number.isFinite(takerBuyPct)) {
+      const flowUp = takerBuyPct >= 50;
+      const priceUp = movePct >= 0;
+      if (flowUp !== priceUp && Math.abs(takerBuyPct - 50) > 2) return 'diverge';
+    }
     return rvol >= 2 ? 'heavy' : 'good';
   }
   return 'normal';

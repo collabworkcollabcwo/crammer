@@ -13,6 +13,7 @@ import { market } from './market';
 import { NOT_MOVERS } from './movers';
 import { createStore, useStore } from './store';
 import { coinsStore, INTERVAL_MS, meta, type Coin } from './symbols';
+import { LOOKBACK } from './volume';
 
 export type EmaTf = '1h' | '2h' | '4h' | '1d';
 export const EMA_TFS: EmaTf[] = ['1h', '2h', '4h', '1d'];
@@ -41,8 +42,8 @@ interface Row {
   liveVol: number;
   prevVol: number;
 }
-/** candles in the volume average */
-const VOL_BARS = 20;
+/** candles in the volume average: the same baseline the chart's RVOL uses, so both show the same number */
+const VOL_BARS = (tf: EmaTf) => LOOKBACK[tf];
 const rows: Record<EmaTf, Map<Coin, Row>> = { '1h': new Map(), '2h': new Map(), '4h': new Map(), '1d': new Map() };
 /** coins without 200 closed candles on a timeframe yet (new listings) — not asked again this session */
 const tooNew: Record<EmaTf, Set<Coin>> = { '1h': new Set(), '2h': new Set(), '4h': new Set(), '1d': new Set() };
@@ -84,7 +85,7 @@ async function loadCoin(coin: Coin, tf: EmaTf) {
     ema,
     forming: closed[closed.length - 1].open + INTERVAL_MS[tf],
     hist,
-    vols: closed.slice(-VOL_BARS).map((k) => k.q),
+    vols: closed.slice(-VOL_BARS(tf)).map((k) => k.q),
     liveVol: forming?.q ?? 0,
     prevVol: closed[closed.length - 1].q,
   });
@@ -105,7 +106,7 @@ async function rollCoin(coin: Coin, tf: EmaTf) {
     row.ema = k.px * K + row.ema * (1 - K);
     row.forming = k.open + INTERVAL_MS[tf];
     row.hist = [...row.hist, { px: k.px, ema: row.ema }].slice(-TREND_BARS);
-    row.vols = [...row.vols, k.q].slice(-VOL_BARS);
+    row.vols = [...row.vols, k.q].slice(-VOL_BARS(tf));
     row.prevVol = k.q;
     row.liveVol = 0;
   }
@@ -171,7 +172,8 @@ export function emaGap(coin: Coin, tf: EmaTf, last: number | undefined): { ema: 
   // volume vs the average candle: the forming candle projected to a full candle (from 15% in, so
   // the first seconds don't exaggerate), or the candle that just closed — whichever is bigger
   const avg = r.vols.length ? r.vols.reduce((a, b) => a + b, 0) / r.vols.length : 0;
-  const elapsed = Math.min(1, Math.max(0.15, (Date.now() - (r.forming)) / INTERVAL_MS[tf]));
-  const rvol = avg > 0 ? Math.max(r.liveVol / elapsed / avg, r.prevVol / avg) : 0;
+  // the running candle projected to a full one — exactly like the chart's RVOL (volume.ts)
+  const elapsed = Math.min(1, Math.max(0.08, (Date.now() - r.forming) / INTERVAL_MS[tf]));
+  const rvol = avg > 0 ? r.liveVol / elapsed / avg : 0;
   return { ema, pct, prevPct, state, rvol };
 }

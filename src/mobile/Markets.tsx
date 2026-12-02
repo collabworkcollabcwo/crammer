@@ -35,7 +35,7 @@ export function Markets({ onOpen }: { onOpen: (c: Coin) => void }) {
   useEffect(() => {
     if (tf !== '24h') ensureChanges();
   }, [tf]);
-  useEffect(() => (list === 'volume' ? keepVolumesFresh(tf) : undefined), [list, tf]);
+  useEffect(() => keepVolumesFresh(tf), [tf]);
 
   const pctOf = (c: Coin) => changePct(c, tf, tickers[c]);
   const volOf = (c: Coin) => volumeOver(c, tf, tickers[c]);
@@ -106,7 +106,7 @@ export function Markets({ onOpen }: { onOpen: (c: Coin) => void }) {
             >
               {list === 'watch' ? <Star coin={c} /> : <span className="m-rank">{i + 1}</span>}
               <span className="m-row-main">
-                <b>{c.replace(/^1000/, '')}</b>
+                <b>{c}</b>
                 <small>{sub}</small>
               </span>
               <span key={t?.ts} className={`m-row-px ${t?.tick === 1 ? 'tick-up' : t?.tick === -1 ? 'tick-down' : ''}`}>

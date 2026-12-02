@@ -487,7 +487,9 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
     const load = (n: number, endTime?: number) =>
       pair ? fetchPairKlines(symA, symB, interval, n, endTime, scale) : fetchKlines(symA, interval, n, endTime).then((candles) => ({ candles, lastA: undefined, lastB: undefined }));
 
-    const limit = Math.min(1500, LOOKBACK[interval] + 700);
+    // as much history as Binance gives in one go: the EMA 200 needs it to match TradingView (with ~700
+    // candles a daily EMA 200 is still up to 0.8% off), and a 1m chart then covers the whole UTC day for VWAP
+    const limit = 1500;
     load(limit)
       .then(({ candles: cs, lastA, lastB }) => {
         if (cancelled) return;
@@ -775,7 +777,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
                     {lg.stat.partial ? <i className="muted"> proj.</i> : null}
                   </span>
                   <span title="Share of volume from aggressive buyers">
-                    Buy <b className={lg.stat.takerBuyPct >= 50 ? 'up' : 'down'}>{lg.stat.takerBuyPct.toFixed(0)}%</b>
+                    Buy <b className={Number.isFinite(lg.stat.takerBuyPct) ? (lg.stat.takerBuyPct >= 50 ? 'up' : 'down') : ''}>{Number.isFinite(lg.stat.takerBuyPct) ? `${lg.stat.takerBuyPct.toFixed(0)}%` : '—'}</b>
                   </span>
                   {vi && (
                     <span className={`badge tone-${verdictTone(lg.stat)}`} title={vi.help}>

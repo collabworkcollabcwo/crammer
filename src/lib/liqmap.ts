@@ -18,7 +18,7 @@
  * read). The totals are then scaled to the whole market with the open interest on OKX, Bitget and
  * Hyperliquid right now.
  */
-import type { Coin } from './symbols';
+import { bybitListLoaded, bybitSymbolFor, loadOkxContracts, okxBaseFor, unitMult, type Coin } from './symbols';
 
 export type LiqRange = '24H' | '3D' | '7D' | '30D';
 export const LIQ_RANGES: LiqRange[] = ['24H', '3D', '7D', '30D'];
@@ -136,27 +136,39 @@ async function bybitOI(sym: string, interval: string, count: number): Promise<Ma
   const out = new Map<number, number>();
   let cursor = '';
   for (let page = 0; page < 8 && out.size < count; page++) {
-    const r = await json<{ retCode: number; result: { list: { openInterest: string; timestamp: string }[]; nextPageCursor?: string } }>(
+    const r = await json<{ retCode: number; result: { list: { openInterest: string; singleOpenInterest?: string; timestamp: string }[]; nextPageCursor?: string } }>(
       `${BYBIT}/v5/market/open-interest?category=linear&symbol=${sym}&intervalTime=${interval}&limit=200${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
     );
     if (r.retCode !== 0 || !r.result.list.length) break;
-    for (const x of r.result.list) out.set(+x.timestamp, +x.openInterest);
+    // Bybit's openInterest now counts both sides of every contract; singleOpenInterest is one side, like
+    // every other exchange reports it (counting both would double Bybit's share)
+    for (const x of r.result.list) out.set(+x.timestamp, +(x.singleOpenInterest ?? x.openInterest));
     cursor = r.result.nextPageCursor ?? '';
     if (!cursor) break;
   }
   return out;
 }
 
-/** open interest in USD right now on the exchanges without a usable history (0 when one can't be read) */
+/** open interest in USD right now on the exchanges without a usable history (0 when one can't be read).
+ *  `price` is per quoted unit (per 1000 PEPE for 1000PEPE); those exchanges list PEPE per single coin. */
 async function otherOIUsd(coin: string, price: number): Promise<{ usd: number; names: string[] }> {
   const names: string[] = [];
+  await loadOkxContracts();
+  const okx = okxBaseFor(coin);
+  const mult = unitMult(coin);
+  const plain = mult > 1 ? (coin.match(/^(?:1000000|10000|1000|1M)(.+)$/)?.[1] ?? coin) : coin;
+  // Hyperliquid names 1000-unit coins with a k: kPEPE, kBONK, kSHIB
+  const hlName = mult === 1000 ? `k${plain}` : coin;
   const parts = await Promise.all([
-    json<{ data: { oiUsd: string }[] }>(`https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId=${coin}-USDT-SWAP`)
-      .then((r) => (+r.data?.[0]?.oiUsd || 0) && (names.push('OKX'), +r.data[0].oiUsd))
-      .catch(() => 0),
-    json<{ data: { openInterestList: { size: string }[] } }>(`https://api.bitget.com/api/v2/mix/market/open-interest?symbol=${coin}USDT&productType=usdt-futures`)
+    okx
+      ? json<{ data: { oiUsd: string }[] }>(`https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId=${okx.base}-USDT-SWAP`)
+          .then((r) => (+r.data?.[0]?.oiUsd || 0) && (names.push('OKX'), +r.data[0].oiUsd))
+          .catch(() => 0)
+      : Promise.resolve(0),
+    json<{ data: { openInterestList: { size: string }[] } }>(`https://api.bitget.com/api/v2/mix/market/open-interest?symbol=${plain}USDT&productType=usdt-futures`)
       .then((r) => {
-        const v = +(r.data?.openInterestList?.[0]?.size ?? 0) * price;
+        // size is in single coins
+        const v = (+(r.data?.openInterestList?.[0]?.size ?? 0) * price) / mult;
         if (v) names.push('Bitget');
         return v;
       })
@@ -164,7 +176,7 @@ async function otherOIUsd(coin: string, price: number): Promise<{ usd: number; n
     fetch('https://api.hyperliquid.xyz/info', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'metaAndAssetCtxs' }) })
       .then((r) => r.json())
       .then(([meta, ctxs]: [{ universe: { name: string }[] }, { openInterest: string; markPx: string }[]]) => {
-        const i = meta.universe.findIndex((u) => u.name === coin);
+        const i = meta.universe.findIndex((u) => u.name === hlName);
         const v = i >= 0 ? +ctxs[i].openInterest * +ctxs[i].markPx : 0;
         if (v) names.push('Hyperliquid');
         return v;
@@ -189,7 +201,11 @@ export async function buildLiqMap(coin: Coin, range: LiqRange): Promise<LiqMap> 
   const [candles, bin, byb] = await Promise.all([
     binanceKlines(sym, R.binance, R.fetch),
     binanceOI(sym, R.binance, R.fetch).catch(() => new Map<number, number>()),
-    bybitOI(sym, R.bybit, R.fetch).catch(() => new Map<number, number>()),
+    (() => {
+      // Bybit's own name for the coin (before its list has loaded: the usual name, a miss just returns nothing)
+      const bySym = bybitSymbolFor(coin) ?? (bybitListLoaded() ? null : sym);
+      return bySym ? bybitOI(bySym, R.bybit, R.fetch).catch(() => new Map<number, number>()) : Promise.resolve(new Map<number, number>());
+    })(),
   ]);
   if (candles.length < 20) throw new Error(`No futures data for ${coin}`);
   if (!bin.size && !byb.size) throw new Error(`No open-interest history for ${coin}`);

@@ -29,7 +29,7 @@ export const IND_DEFS: Record<IndType, IndDef> = {
   sma: { name: 'SMA', full: 'Simple moving average', keywords: ['sma', 'ma', 'simple moving average', 'simple', 'moving average'], defaultPeriod: 50, presets: [20, 50, 100, 200], pane: false, hasPeriod: true },
   wma: { name: 'WMA', full: 'Weighted moving average', keywords: ['wma', 'weighted moving average', 'weighted'], defaultPeriod: 20, presets: [20, 50], pane: false, hasPeriod: true },
   bb: { name: 'BB', full: 'Bollinger Bands (2σ)', keywords: ['bb', 'bollinger', 'bollinger bands', 'bands'], defaultPeriod: 20, presets: [20], pane: false, hasPeriod: true },
-  vwap: { name: 'VWAP', full: 'Volume weighted average price (daily)', keywords: ['vwap', 'volume weighted average price', 'volume weighted'], defaultPeriod: 0, presets: [0], pane: false, hasPeriod: false },
+  vwap: { name: 'VWAP', full: 'Volume weighted average price (resets daily; weekly on 1D, monthly on 1W)', keywords: ['vwap', 'volume weighted average price', 'volume weighted'], defaultPeriod: 0, presets: [0], pane: false, hasPeriod: false },
   // RSI is offered as one thing, "RSI": the standard 14-period setting that everyone means by the name
   rsi: { name: 'RSI', full: 'Relative strength index (standard)', keywords: ['rsi', 'relative strength index', 'relative strength'], defaultPeriod: 14, presets: [14], pane: true, hasPeriod: false },
   macd: { name: 'MACD', full: 'MACD (12, 26, 9)', keywords: ['macd', 'moving average convergence divergence'], defaultPeriod: 12, presets: [12], pane: true, hasPeriod: false },
@@ -231,23 +231,42 @@ export function macd(v: number[], fast = 12, slow = 26, signal = 9) {
 }
 
 /** VWAP anchored to each UTC day (or the whole range on daily+ candles). */
+/** which VWAP period a candle belongs to: the UTC day on intraday charts, the week (from Monday) on daily
+ *  candles, the month on weekly candles — like TradingView's anchors */
+function vwapAnchor(t: number, stepMs: number): number {
+  if (stepMs < 86_400_000) return Math.floor(t / 86_400_000);
+  if (stepMs < 7 * 86_400_000) return Math.floor((Math.floor(t / 86_400_000) + 3) / 7); // day 0 was a Thursday
+  const d = new Date(t);
+  return d.getUTCFullYear() * 12 + d.getUTCMonth();
+}
+
+/**
+ * Volume-weighted average price: typical price (high + low + close) / 3 weighted by volume, restarting at
+ * every period. Nothing is drawn for a period the loaded candles don't cover from its start (it would
+ * be a different number), and nothing on 1-second candles (a whole day can't be loaded).
+ */
 export function vwap(cs: Candle[]): Series {
+  if (cs.length < 2) return cs.map(() => null);
+  const step = cs[1].time - cs[0].time;
+  if (step < 60_000) return cs.map(() => null);
   const out: Series = [];
   let pv = 0;
   let vol = 0;
-  let day = -1;
-  const daily = cs.length > 1 && cs[1].time - cs[0].time < 86_400_000;
+  let cur: number | null = null;
+  // the first period counts only if the loaded candles begin exactly at its start
+  let whole = vwapAnchor(cs[0].time - step, step) !== vwapAnchor(cs[0].time, step);
   for (const c of cs) {
-    const d = Math.floor(c.time / 86_400_000);
-    if (daily && d !== day) {
+    const a = vwapAnchor(c.time, step);
+    if (a !== cur) {
+      if (cur !== null) whole = true;
+      cur = a;
       pv = 0;
       vol = 0;
-      day = d;
     }
     const tp = (c.high + c.low + c.close) / 3;
     pv += tp * c.volume;
     vol += c.volume;
-    out.push(vol > 0 ? pv / vol : null);
+    out.push(whole && vol > 0 ? pv / vol : null);
   }
   return out;
 }

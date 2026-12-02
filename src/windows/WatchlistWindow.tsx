@@ -2,7 +2,7 @@ import { useRef, useState, type CSSProperties } from 'react';
 import { CoinSearch } from '../components/CoinSearch';
 import { arrow, dirClass, fmtPct, fmtPrice, fmtUsd } from '../lib/format';
 import { useNow } from '../lib/hooks';
-import { liqTotals, market } from '../lib/market';
+import { fundingApr, liqTotals, market } from '../lib/market';
 import { marketCap, useSupply } from '../lib/mcap';
 import { useStore } from '../lib/store';
 import { addMyCoin, getMyCoins, meta, moveMyCoin, removeMyCoin, useMyCoins, type Coin } from '../lib/symbols';
@@ -104,7 +104,7 @@ export function WatchlistWindow({ win, focused }: { win: Win; focused: boolean }
               </th>
               <th>24h range</th>
               <th className="r">24h vol</th>
-              <th className="r" title="Funding per 8h (annualized in tooltip)">
+              <th className="r" title="Funding per payment and how often it is paid (yearly rate in the tooltip)">
                 Funding
               </th>
               <th className="r">Open int.</th>
@@ -164,8 +164,14 @@ export function WatchlistWindow({ win, focused }: { win: Win; focused: boolean }
                     </div>
                   </td>
                   <td className="r">{fmtUsd(t?.quoteVol24)}</td>
-                  <td className={`r ${dirClass(f?.rate)}`} title={f ? `${(f.rate * 3 * 365 * 100).toFixed(1)}% APR` : ''}>
-                    {f ? `${(f.rate * 100).toFixed(4)}%` : '—'}
+                  <td className={`r ${dirClass(f?.rate)}`} title={f ? `${(fundingApr(f) * 100).toFixed(1)}% a year (paid every ${f.hours}h)` : ''}>
+                    {f ? (
+                      <>
+                        {(f.rate * 100).toFixed(4)}%<span className="muted small"> /{f.hours}h</span>
+                      </>
+                    ) : (
+                      '—'
+                    )}
                   </td>
                   <td className="r">{fmtUsd(s.oi[coin] != null && t ? s.oi[coin]! * t.last : null)}</td>
                   <td className="r">

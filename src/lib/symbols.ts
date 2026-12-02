@@ -328,6 +328,22 @@ const publishUniverse = () => {
 /** Bybit symbol → our id (a Bybit stock can be stored under a cleaner name: AMDSTOCK → AMD) */
 const bybitCoin = new Map<string, Coin>();
 export const coinOfBybitSymbol = (symbol: string): Coin | null => bybitCoin.get(symbol) ?? null;
+/** every USDT perpetual Bybit lists right now */
+const bybitLinear = new Set<string>();
+/** whether Bybit's list of contracts has loaded yet */
+export const bybitListLoaded = () => bybitLinear.size > 0;
+/**
+ * The coin's perpetual on Bybit, under Bybit's own name (Binance 1000SHIB is SHIB1000USDT there), or null
+ * when Bybit doesn't list it. Bybit refuses a whole subscription if any one name in it doesn't exist.
+ */
+export function bybitSymbolFor(coin: Coin): string | null {
+  const m = meta(coin);
+  if (m.src === 'bybit') return bybitLinear.has(m.bybit) || !bybitLinear.size ? m.bybit : null;
+  if (m.src !== 'binance' || m.asset !== 'crypto') return null;
+  const unit = coin.match(UNIT_RE);
+  const tries = unit ? [`${coin}USDT`, `${unit[2]}${unit[1] === '1M' ? '1000000' : unit[1]}USDT`, `${unit[1] === '1M' ? '1000000' : unit[1]}${unit[2]}USDT`] : [`${coin}USDT`];
+  return tries.find((t) => bybitLinear.has(t)) ?? null;
+}
 
 function saveMyCoins(list: Coin[]) {
   coinsStore.set({ myCoins: list });
@@ -385,6 +401,7 @@ export async function loadUniverse() {
     for (const s of j.result?.list ?? []) {
       const base: string = s.baseCoin;
       if (s.quoteCoin !== 'USDT' || s.status !== 'Trading' || s.contractType !== 'LinearPerpetual') continue;
+      bybitLinear.add(s.symbol);
       const type: string = s.symbolType ?? '';
       if (type === 'stock' || type === 'ETF' || type === 'commodity' || type === 'forex') {
         // a stock Binance also lists keeps Binance's feed; Bybit just gives it its full name
@@ -463,8 +480,22 @@ export function loadOkxContracts(): Promise<void> {
   })();
   return okxLoading;
 }
-/** an OKX contract's size in coins, or null while unknown (never a guess) */
-export const okxContractSize = (coin: Coin): number | null => okxCtVal.get(coin) ?? null;
+/** an OKX contract's size in coins (by OKX's base name), or null while unknown (never a guess) */
+export const okxContractSize = (okxBase: string): number | null => okxCtVal.get(okxBase) ?? null;
+/**
+ * The coin's OKX perpetual: OKX's base name and how many real coins one of our quoted units is — OKX lists
+ * PEPE, BONK, SHIB… per single coin where Binance quotes 1000PEPE. Null when OKX doesn't list it.
+ */
+export function okxBaseFor(coin: Coin): { base: string; mult: number } | null {
+  if (okxCtVal.has(coin)) return { base: coin, mult: 1 };
+  const m = coin.match(UNIT_RE);
+  return m && okxCtVal.has(m[2]) ? { base: m[2], mult: unitMult(coin) } : null;
+}
+/** the coin an OKX base name belongs to here ("PEPE" → "1000PEPE"), or null */
+export function coinForOkxBase(base: string): Coin | null {
+  for (const c of [base, `1000${base}`, `10000${base}`, `1000000${base}`, `1M${base}`]) if (universe.has(c) && okxBaseFor(c)?.base === base) return c;
+  return null;
+}
 
 export type Interval = '1s' | '1m' | '5m' | '15m' | '1h' | '2h' | '4h' | '1d' | '1w';
 export const INTERVALS: Interval[] = ['1s', '1m', '5m', '15m', '1h', '2h', '4h', '1d', '1w'];

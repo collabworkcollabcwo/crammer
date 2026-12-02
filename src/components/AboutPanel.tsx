@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { cachedAbout, getAbout, type About } from '../lib/about';
-import { fmtPct, fmtPrice, fmtUsd } from '../lib/format';
+import { fmtCoinPrice, fmtPct, fmtUsd } from '../lib/format';
 import { market, useTicker } from '../lib/market';
 import { marketCap, useSupply } from '../lib/mcap';
 import { useStore } from '../lib/store';
@@ -53,7 +53,7 @@ export function AboutPanel({ coin, onClose }: { coin: Coin; onClose: () => void 
       <div className="about-stats">
         <div>
           <label>Price</label>
-          <b>{fmtPrice(base, t?.last)}</b>
+          <b>{fmtCoinPrice(base, t?.last)}</b>
         </div>
         <div>
           <label>24h</label>
@@ -64,7 +64,7 @@ export function AboutPanel({ coin, onClose }: { coin: Coin; onClose: () => void 
           <b>{fmtUsd(t?.quoteVol24)}</b>
         </div>
         <div>
-          <label>{mc != null ? 'Market cap' : 'Funding / 8h'}</label>
+          <label>{mc != null ? 'Market cap' : `Funding${funding ? ` / ${funding.hours}h` : ''}`}</label>
           <b>{mc != null ? fmtUsd(mc) : funding ? `${(funding.rate * 100).toFixed(4)}%` : '—'}</b>
         </div>
       </div>

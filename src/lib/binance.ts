@@ -50,7 +50,7 @@ export interface Candle {
   close: number;
   volume: number; // base
   quoteVolume: number; // USD
-  takerBuyQuote: number; // USD bought by aggressive buyers
+  takerBuyQuote: number; // USD bought by aggressive buyers (NaN when the exchange doesn't report it)
   trades: number;
   closed: boolean;
   /** a live update that only knows the latest value: keep the candle's open, widen its high / low */
@@ -134,7 +134,8 @@ const bybitCandle = (start: number, o: any, h: any, l: any, c: any, v: any, q: a
   close: +c,
   volume: +v,
   quoteVolume: +q,
-  takerBuyQuote: +q / 2,
+  // Bybit / Hyperliquid candles don't say how much was aggressive buying: unknown, not a made-up 50/50
+  takerBuyQuote: NaN,
   trades: 0,
   closed,
 });

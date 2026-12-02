@@ -244,7 +244,7 @@ function TopBar() {
   const secs = useReorder(sectionOrder, 'sec');
   const SECTION: Record<Section, ReactElement> = {
     liq: (
-      <div className="top-liq" title="All liquidations, last hour (BTC+ETH+SOL)">
+      <div className="top-liq" title="Liquidations of your watchlist coins in the last hour (Binance, Bybit, OKX)">
         <span className="muted">LIQ 1H</span> <span className="down">L {fmtUsd(h1.long)}</span> <span className="up">S {fmtUsd(h1.short)}</span>
       </div>
     ),

@@ -2,11 +2,11 @@
  * Live market feed: tickers, funding, open interest (Binance USDⓈ-M perps)
  * + liquidations aggregated from Binance, Bybit and OKX.
  */
-import { BINANCE_SPOT_WS, BINANCE_WS, fetchOpenInterest, getPriceSource, loadSpotListed, onPriceSource, spotMode } from './binance';
+import { BINANCE_SPOT_WS, BINANCE_WS, fetchKlines, fetchOpenInterest, getPriceSource, loadSpotListed, onPriceSource, spotMode } from './binance';
 import { startMcap } from './mcap';
 import { useMemo } from 'react';
 import { createStore, useStore } from './store';
-import { coinsStore, getMyCoins, loadOkxContracts, loadUniverse, meta, okxContractSize, pairParts, type Coin, pairScale, coinOfBybitSymbol } from './symbols';
+import { bybitSymbolFor, coinForOkxBase, coinsStore, getMyCoins, loadOkxContracts, loadUniverse, meta, okxBaseFor, okxContractSize, pairParts, type Coin, pairScale, coinOfBybitSymbol } from './symbols';
 import { reconnectingWs } from './ws';
 
 export interface Ticker {
@@ -22,7 +22,10 @@ export interface Ticker {
 }
 
 export interface Funding {
-  rate: number; // per 8h, fraction
+  /** paid every `hours` (fraction): many Binance / Bybit perps pay every 4h or 1h, not 8h */
+  rate: number;
+  /** hours between payments */
+  hours: number;
   next: number;
   mark: number;
   index: number;
@@ -142,6 +145,20 @@ function restoreLiqs() {
 
 /* ---------------- Binance ---------------- */
 
+/** Binance funding intervals that aren't the default 8h (most coins pay every 4h, a few every hour) */
+const binanceFundingHours = new Map<string, number>();
+fetch('https://fapi.binance.com/fapi/v1/fundingInfo')
+  .then((r) => r.json())
+  .then((rows: { symbol: string; fundingIntervalHours: number }[]) => {
+    for (const r of rows) if (r.fundingIntervalHours > 0) binanceFundingHours.set(r.symbol, r.fundingIntervalHours);
+  })
+  .catch(() => {});
+
+/** the yearly rate a funding rate adds up to (paid 24 / hours times a day) */
+export const fundingApr = (f: Funding) => f.rate * (24 / f.hours) * 365;
+/** "0.0100% / 4h" */
+export const fundingText = (f: Funding | undefined) => (f ? `${(f.rate * 100).toFixed(4)}% / ${f.hours}h` : '—');
+
 /** "DOGEUSDT" → "DOGE"; other quote assets are ignored. */
 const binToCoin = (sym: string): Coin | null => (typeof sym === 'string' && sym.endsWith('USDT') ? sym.slice(0, -4) : null);
 
@@ -162,8 +179,10 @@ function startBinance() {
             const coin = binToCoin(d.s);
             if (!coin) continue;
             const prev = tickers[coin];
+            // in SPOT mode a coin listed on Binance spot takes its numbers from the spot feed below
+            if (spotMode(d.s) && spotTs[coin] && Date.now() - spotTs[coin] < 5000) continue;
             // coins on screen get every trade (watchLive); this once-a-second summary must not set them back
-            const live = prev && ((liveTs[coin] && Date.now() - liveTs[coin] < 3000) || spotMode(d.s));
+            const live = prev && liveTs[coin] && Date.now() - liveTs[coin] < 3000;
             const last = live ? prev.last : +d.c;
             const open = +d.o;
             const tick: Ticker['tick'] = prev ? (last > prev.last ? 1 : last < prev.last ? -1 : prev.tick) : 0;
@@ -176,7 +195,7 @@ function startBinance() {
         const upd: Partial<Record<Coin, Funding>> = {};
         for (const d of arr) {
           const coin = binToCoin(d.s);
-          if (coin) upd[coin] = { rate: +d.r, next: d.T, mark: +d.p, index: +d.i };
+          if (coin) upd[coin] = { rate: +d.r, hours: binanceFundingHours.get(d.s) ?? 8, next: d.T, mark: +d.p, index: +d.i };
         }
         if (Object.keys(upd).length) market.set((s) => ({ funding: { ...s.funding, ...upd } }));
       } else if (stream.startsWith('!forceOrder')) {
@@ -190,6 +209,48 @@ function startBinance() {
           pushLiq({ id: `BIN-${o.T}-${o.s}-${o.q}`, ts: o.T, coin, exch: 'BIN', side: o.S === 'SELL' ? 'long' : 'short', price, usd: price * qty });
         }
       }
+    },
+  });
+}
+
+/* ---------------- SPOT mode: Binance spot's own 24h numbers ---------------- */
+
+/** when the spot feed last set each coin (the futures feed leaves those coins alone meanwhile) */
+const spotTs: Record<string, number> = {};
+let spotAllStop: (() => void) | null = null;
+/**
+ * In SPOT mode every coin that Binance also lists on spot shows spot's price, 24h change, high, low and
+ * volume — all from the same market (mixing a spot price with futures' 24h open would skew the %).
+ */
+function syncSpotAll() {
+  const want = getPriceSource() === 'spot';
+  if (want === !!spotAllStop) return;
+  if (!want) {
+    spotAllStop?.();
+    spotAllStop = null;
+    for (const k of Object.keys(spotTs)) delete spotTs[k];
+    return;
+  }
+  spotAllStop = reconnectingWs({
+    url: `${BINANCE_SPOT_WS}?streams=!miniTicker@arr`,
+    onMessage: (m) => {
+      const arr = Array.isArray(m.data) ? m.data : m.data ? [m.data] : [];
+      if (!arr.length || getPriceSource() !== 'spot') return;
+      market.set((s) => {
+        const tickers = { ...s.tickers };
+        for (const d of arr) {
+          const coin = binToCoin(d.s);
+          // only coins whose futures symbol is the same spot symbol (not 1000PEPE vs PEPE)
+          if (!coin || !spotMode(d.s) || meta(coin).binance !== d.s) continue;
+          const prev = tickers[coin];
+          const live = prev && liveTs[coin] && Date.now() - liveTs[coin] < 3000;
+          const last = live ? prev.last : +d.c;
+          const open = +d.o;
+          spotTs[coin] = Date.now();
+          tickers[coin] = { last, open24: open, high24: Math.max(+d.h, last), low24: Math.min(+d.l, last), chgPct: open ? ((last - open) / open) * 100 : 0, quoteVol24: +d.q, tick: prev ? (last > prev.last ? 1 : last < prev.last ? -1 : prev.tick) : 0, ts: d.E };
+        }
+        return { tickers };
+      });
     },
   });
 }
@@ -276,18 +337,29 @@ function restartLive() {
 /* ---------------- Bybit ---------------- */
 
 function startBybit() {
+  // only coins Bybit really lists, under Bybit's own names: one unknown name makes Bybit refuse the whole request
+  const bySymbol = new Map<string, Coin>();
+  for (const c of getMyCoins()) {
+    const sym = bybitSymbolFor(c);
+    if (sym) bySymbol.set(sym, c);
+  }
+  const topics = [...bySymbol.keys()].map((sym) => `allLiquidation.${sym}`);
+  if (!topics.length) return () => {};
   return reconnectingWs({
     url: 'wss://stream.bybit.com/v5/public/linear',
     ping: { every: 20_000, payload: JSON.stringify({ op: 'ping' }) },
     onStatus: (up) => market.set((s) => ({ conn: { ...s.conn, bybit: up } })),
-    onOpen: (ws) => ws.send(JSON.stringify({ op: 'subscribe', args: getMyCoins().map((c) => `allLiquidation.${meta(c).bybit}`) })),
+    // Bybit takes at most 10 topics per request
+    onOpen: (ws) => {
+      for (let i = 0; i < topics.length; i += 10) ws.send(JSON.stringify({ op: 'subscribe', args: topics.slice(i, i + 10) }));
+    },
     onMessage: (m) => {
       if (!m.topic?.startsWith('allLiquidation') || !Array.isArray(m.data)) return;
       for (const d of m.data) {
-        const coin = binToCoin(d.s);
+        const coin = bySymbol.get(d.s) ?? coinOfBybitSymbol(d.s);
         if (!coin) continue;
         const price = +d.p;
-        // Bybit: S = "Buy" means a long position was liquidated
+        // Bybit: S = "Buy" means a long position was liquidated; v is in the contract's own unit
         pushLiq({ id: `BYB-${d.T}-${d.s}-${d.v}-${d.p}`, ts: d.T, coin, exch: 'BYB', side: d.S === 'Buy' ? 'long' : 'short', price, usd: price * +d.v });
       }
     },
@@ -321,7 +393,7 @@ function startBybitTickers() {
         if (!last) continue;
         const prev = tickers[coin];
         tickers[coin] = { last, open24: open, high24: +r.highPrice24h || last, low24: +r.lowPrice24h || last, chgPct: open ? (last / open - 1) * 100 : 0, quoteVol24: +r.turnover24h || 0, tick: prev ? (last > prev.last ? 1 : last < prev.last ? -1 : prev.tick) : 0, ts: Date.now() };
-        if (r.fundingRate != null) funding[coin] = { rate: +r.fundingRate, next: +r.nextFundingTime, mark: +r.markPrice, index: +r.indexPrice };
+        if (r.fundingRate != null) funding[coin] = { rate: +r.fundingRate, hours: +r.fundingIntervalHour || 8, next: +r.nextFundingTime, mark: +r.markPrice, index: +r.indexPrice };
       }
       return { tickers, funding };
     });
@@ -356,7 +428,21 @@ function startHlTickers() {
   if (!coins.length) return;
   const byName = new Map(coins.map((c) => [meta(c).hl, c]));
   const dexes = [...new Set(coins.map((c) => meta(c).hl.split(':')[0]))];
-  const day = new Map<Coin, { hi: number; lo: number; day: number }>();
+  // the real 24h high / low (Hyperliquid's ticker doesn't send them): from its own 15m candles, refreshed
+  // every 10 minutes, widened by the live price in between
+  const range = new Map<Coin, { hi: number; lo: number }>();
+  const loadRanges = () =>
+    coins.forEach((coin) =>
+      fetchKlines(meta(coin).binance, '15m', 96)
+        .then((cs) => {
+          const since = Date.now() - 86_400_000;
+          const recent = cs.filter((c) => c.time + 900_000 > since);
+          if (recent.length) range.set(coin, { hi: Math.max(...recent.map((c) => c.high)), lo: Math.min(...recent.map((c) => c.low)) });
+        })
+        .catch(() => {}),
+    );
+  loadRanges();
+  setInterval(loadRanges, 10 * 60_000);
   const poll = async () => {
     for (const dex of dexes) {
       try {
@@ -373,15 +459,13 @@ function startHlTickers() {
             const last = +(x.midPx ?? x.markPx);
             const open = +x.prevDayPx || last;
             if (!last) return;
-            // the 24h high / low, kept from the prices seen today (Hyperliquid doesn't send them)
-            const d = Math.floor(Date.now() / 86_400_000);
-            const h = day.get(coin);
-            const rec = !h || h.day !== d ? { hi: Math.max(last, open), lo: Math.min(last, open), day: d } : { hi: Math.max(h.hi, last), lo: Math.min(h.lo, last), day: d };
-            day.set(coin, rec);
+            const r = range.get(coin) ?? { hi: Math.max(last, open), lo: Math.min(last, open) };
+            const rec = { hi: Math.max(r.hi, last), lo: Math.min(r.lo, last) };
+            range.set(coin, rec);
             const prev = tickers[coin];
             tickers[coin] = { last, open24: open, high24: rec.hi, low24: rec.lo, chgPct: open ? (last / open - 1) * 100 : 0, quoteVol24: +x.dayNtlVlm || 0, tick: prev ? (last > prev.last ? 1 : last < prev.last ? -1 : prev.tick) : 0, ts: Date.now() };
-            // Hyperliquid funding is per hour; the terminal shows it per 8h
-            funding[coin] = { rate: +x.funding * 8, next: Math.ceil(Date.now() / 3_600_000) * 3_600_000, mark: +x.markPx, index: +x.oraclePx };
+            // Hyperliquid pays funding every hour
+            funding[coin] = { rate: +x.funding, hours: 1, next: Math.ceil(Date.now() / 3_600_000) * 3_600_000, mark: +x.markPx, index: +x.oraclePx };
           });
           return { tickers, funding };
         });
@@ -422,14 +506,15 @@ function startSpotTickers() {
 
 /* ---------------- OKX ---------------- */
 
-const okxToCoin = (inst: string): Coin | null => (typeof inst === 'string' && inst.endsWith('-USDT-SWAP') ? inst.slice(0, -10) : null);
+/** "PEPE-USDT-SWAP" → "1000PEPE" (OKX lists some coins per single unit where Binance quotes per 1000) */
+const okxToCoin = (inst: string): Coin | null => (typeof inst === 'string' && inst.endsWith('-USDT-SWAP') ? coinForOkxBase(inst.slice(0, -10)) : null);
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 /** null when the coin's OKX contract size isn't known — never counted with a guessed size */
 function okxDetailToLiq(coin: Coin, d: any): Liq | null {
-  const ct = okxContractSize(coin);
-  const price = +d.bkPx;
-  if (!ct || !(price > 0)) return null;
+  const okx = okxBaseFor(coin);
+  const ct = okx && okxContractSize(okx.base);
+  const px = +d.bkPx;
+  if (!okx || !ct || !(px > 0)) return null;
   const isLong = d.posSide === 'long' || (d.posSide === 'net' && d.side === 'sell');
   return {
     id: `OKX-${d.ts}-${coin}-${d.sz}-${d.bkPx}`,
@@ -437,8 +522,9 @@ function okxDetailToLiq(coin: Coin, d: any): Liq | null {
     coin,
     exch: 'OKX',
     side: isLong ? 'long' : 'short',
-    price,
-    usd: price * +d.sz * ct,
+    // the price in the coin's own quote unit (per 1000 PEPE for 1000PEPE), so it lines up on its chart
+    price: px * okx.mult,
+    usd: px * +d.sz * ct,
   };
 }
 
@@ -467,10 +553,12 @@ async function backfillOkx(coins: Coin[]) {
   const cutoff = Date.now() - DAY;
   let earliest = Date.now();
   for (const coin of coins) {
-    const c = meta(coin);
+    const okx = okxBaseFor(coin);
+    if (!okx) continue;
     let after: number | undefined;
-    for (let page = 0; page < 40; page++) {
-      const q = new URLSearchParams({ instType: 'SWAP', uly: c.okx.replace('-SWAP', ''), state: 'filled', limit: '100' });
+    // busy days need more than 40 pages of 100 for BTC
+    for (let page = 0; page < 100; page++) {
+      const q = new URLSearchParams({ instType: 'SWAP', uly: `${okx.base}-USDT`, state: 'filled', limit: '100' });
       if (!getMyCoins().includes(coin)) break;
       if (after) q.set('after', String(after));
       try {
@@ -479,7 +567,7 @@ async function backfillOkx(coins: Coin[]) {
         const details = (j.data?.[0]?.details ?? []) as { ts: string }[];
         if (j.code !== '0' || !details.length) break;
         details.forEach((d) => {
-          const l = okxDetailToLiq(c.coin, d);
+          const l = okxDetailToLiq(coin, d);
           if (l) pushLiq(l, false);
         });
         const oldest = Math.min(...details.map((d) => +d.ts));
@@ -542,6 +630,7 @@ async function seedTickers() {
 /* ---------------- boot ---------------- */
 
 let started = false;
+let universeReady: Promise<void> = Promise.resolve();
 export function startMarket() {
   if (started) return;
   started = true;
@@ -550,7 +639,10 @@ export function startMarket() {
   coinsStore.subscribe(scheduleLive);
   loadSpotListed();
   onPriceSource(scheduleLive);
-  loadUniverse().then(() => {
+  onPriceSource(syncSpotAll);
+  syncSpotAll();
+  universeReady = loadUniverse();
+  universeReady.then(() => {
     startBybitTickers();
     startHlTickers();
     startSpotTickers();
@@ -564,7 +656,11 @@ export function startMarket() {
   restoreLiqs();
   seedTickers();
   startBinance();
-  let stopBybit = startBybit();
+  // Bybit liquidations once Bybit's own list of contracts is known (see bybitSymbolFor)
+  let stopBybit: () => void = () => {};
+  universeReady.then(() => {
+    stopBybit = startBybit();
+  });
   // OKX reports liquidations in contracts: wait for the contract sizes before listening
   loadOkxContracts().then(() => {
     startOkx();
@@ -591,6 +687,24 @@ export function startMarket() {
 }
 
 /** Sum liquidations for a coin over a window. */
+/** when this browser started counting live liquidations */
+const sessionStart = Date.now();
+/**
+ * Since when the totals include Binance and Bybit: they only stream live (nothing while Crammer is
+ * closed), whereas OKX gives the whole last 24h. The earliest Binance / Bybit liquidation kept, or now.
+ */
+export function liveSince(liqs: Liq[]): number {
+  for (const l of liqs) if (l.exch !== 'OKX') return Math.min(l.ts, sessionStart);
+  return sessionStart;
+}
+
+/** what a window's totals really include: OKX reports the whole day, Binance and Bybit only stream live */
+export function coverageNote(since: number, windowMs: number, now: number): string | undefined {
+  if (now - since >= windowMs) return undefined;
+  const t = new Date(since).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+  return `OKX: full ${Math.round(windowMs / 3_600_000)}h · Binance + Bybit: since ${t} (counted only while Crammer is open)`;
+}
+
 export function liqTotals(liqs: Liq[], coin: Coin | null, sinceMs: number) {
   let long = 0;
   let short = 0;

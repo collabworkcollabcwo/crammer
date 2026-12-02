@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { cachedAbout, getAbout, type About } from '../lib/about';
-import { fmtPct, fmtPrice, fmtUsd } from '../lib/format';
+import { fmtCoinPrice, fmtPct, fmtUsd } from '../lib/format';
 import { market, useTicker } from '../lib/market';
 import { marketCap, useSupply } from '../lib/mcap';
 import { createStore, useStore } from '../lib/store';
@@ -64,7 +64,7 @@ function Card({ coin, onBack, pct, tfLabel }: { coin: Coin; onBack: () => void; 
         </div>
         <b className="card-sym">{plainName(coin)}</b>
         <span className="card-name">{m.name !== coin ? m.name : ''}</span>
-        <span className="card-px">{fmtPrice(coin, t?.last)}</span>
+        <span className="card-px">{fmtCoinPrice(coin, t?.last)}</span>
         <span className="card-chg">
           {pct != null && tfLabel && tfLabel !== '24H' ? `${fmtPct(pct)} ${tfLabel} · ` : ''}
           {fmtPct(chg)} 24h
@@ -85,18 +85,18 @@ function Card({ coin, onBack, pct, tfLabel }: { coin: Coin; onBack: () => void; 
       <div className="card-stats">
         <div>
           <label>24h high</label>
-          <b>{fmtPrice(coin, t?.high24)}</b>
+          <b>{fmtCoinPrice(coin, t?.high24)}</b>
         </div>
         <div>
           <label>24h low</label>
-          <b>{fmtPrice(coin, t?.low24)}</b>
+          <b>{fmtCoinPrice(coin, t?.low24)}</b>
         </div>
         <div>
           <label>24h volume</label>
           <b>{fmtUsd(t?.quoteVol24)}</b>
         </div>
         <div>
-          <label>{mc != null ? 'Market cap' : 'Funding / 8h'}</label>
+          <label>{mc != null ? 'Market cap' : `Funding${funding ? ` / ${funding.hours}h` : ''}`}</label>
           <b>{mc != null ? fmtUsd(mc) : funding ? `${(funding.rate * 100).toFixed(4)}%` : '—'}</b>
         </div>
       </div>

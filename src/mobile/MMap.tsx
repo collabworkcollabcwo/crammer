@@ -39,7 +39,7 @@ export function MMap({ onOpen }: { onOpen: (c: Coin) => void }) {
   useEffect(() => {
     if (tf !== '24h') ensureChanges();
   }, [tf]);
-  useEffect(() => (view === 'volume' || view === 'top' ? keepVolumesFresh(tf) : undefined), [view, tf]);
+  useEffect(() => keepVolumesFresh(tf), [tf]);
 
   const pctOf = (c: Coin) => changePct(c, tf, tickers[c]);
   const volOf = (c: Coin) => volumeOver(c, tf, tickers[c]);
@@ -106,7 +106,7 @@ export function MMap({ onOpen }: { onOpen: (c: Coin) => void }) {
             >
               {r.w > 34 && r.h > 22 && (
                 <span className="m-tile-label" style={{ fontSize: fs }}>
-                  <b>{r.coin.replace(/^1000/, '')}</b>
+                  <b>{r.coin}</b>
                   {r.h > 40 && <span style={{ fontSize: Math.max(10, fs * 0.62) }}>{line2}</span>}
                   {volLine && <i style={{ fontSize: Math.max(9, fs * 0.5) }}>{volLine}</i>}
                   {r.h > (volLine ? 78 : 62) && r.w > 60 && line3 && <i style={{ fontSize: Math.max(9, fs * 0.5) }}>{line3}</i>}

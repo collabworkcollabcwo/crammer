@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { fmtPrice, fmtTime, fmtUsd } from '../lib/format';
 import { useNow } from '../lib/hooks';
-import { liqTotals, market } from '../lib/market';
+import { coverageNote, liqTotals, liveSince, market } from '../lib/market';
 import { useStore } from '../lib/store';
 import { meta, useMyCoins, type Coin } from '../lib/symbols';
 import { Chips, tap } from './shared';
@@ -57,6 +57,7 @@ export function MLiqs({ onOpen }: { onOpen: (c: Coin) => void }) {
       <div className="m-liq-totals">
         <Total label="Last hour" long={h1.long} short={h1.short} />
         <Total label="Last 24h" long={h24.long} short={h24.short} />
+        {coverageNote(liveSince(liqs), 86_400_000, now) && <div className="m-total-note">{coverageNote(liveSince(liqs), 86_400_000, now)}</div>}
       </div>
       <div className="m-list">
         {tape.length === 0 && <div className="m-empty">{liqs.length ? `No liquidations ≥ ${fmtUsd(minUsd, 0)} yet — try a smaller size.` : 'Waiting for liquidations…'}</div>}

@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { fmtPrice, fmtTime, fmtUsd } from '../lib/format';
 import { useNow } from '../lib/hooks';
 import { LIQ_LINE_SIZES, liqOverlay, togglePin, useLiqOverlay } from '../lib/liqOverlay';
-import { liqTotals, market } from '../lib/market';
+import { coverageNote, liqTotals, liveSince, market } from '../lib/market';
 import { useStore } from '../lib/store';
 import { meta, useMyCoins, type Coin } from '../lib/symbols';
 import { WindowFrame } from './WindowFrame';
@@ -33,6 +33,7 @@ export function LiquidationsWindow({ win, focused }: { win: Win; focused: boolea
 
   const h1 = liqTotals(liqs, coin ?? null, now - 3_600_000);
   const h24 = liqTotals(liqs, coin ?? null, now - 86_400_000);
+  const since = liveSince(liqs);
 
   // the window flips between the liquidations and a second side (empty for now)
   const side = win.props.tab === 'b' ? 'b' : 'liq';
@@ -84,8 +85,8 @@ export function LiquidationsWindow({ win, focused }: { win: Win; focused: boolea
       ) : (
       <div className="liq">
         <div className="liq-totals">
-          <LiqBar label="1h" long={h1.long} short={h1.short} />
-          <LiqBar label="24h" long={h24.long} short={h24.short} />
+          <LiqBar label="1h" long={h1.long} short={h1.short} note={coverageNote(since, 3_600_000, now)} />
+          <LiqBar label="24h" long={h24.long} short={h24.short} note={coverageNote(since, 86_400_000, now)} />
           <div className="liq-conn">
             {(['binance', 'bybit', 'okx'] as const).map((k) => (
               <span key={k} className={conn[k] ? 'ok' : 'off'} title={conn[k] ? 'connected' : 'reconnecting…'}>
@@ -175,11 +176,11 @@ export function LiquidationsWindow({ win, focused }: { win: Win; focused: boolea
   );
 }
 
-function LiqBar({ label, long, short }: { label: string; long: number; short: number }) {
+function LiqBar({ label, long, short, note }: { label: string; long: number; short: number; note?: string }) {
   const tot = long + short;
   const lp = tot ? (long / tot) * 100 : 50;
   return (
-    <div className="liqbar" title={`${label}: longs ${fmtUsd(long)} · shorts ${fmtUsd(short)}`}>
+    <div className="liqbar" title={`${label}: longs ${fmtUsd(long)} · shorts ${fmtUsd(short)}${note ? `\n${note}` : ''}`}>
       <div className="liqbar-top">
         <span className="muted">{label}</span>
         <span className="down">L {fmtUsd(long)}</span>
@@ -189,6 +190,8 @@ function LiqBar({ label, long, short }: { label: string; long: number; short: nu
         <div className="liqbar-long" style={{ width: `${lp}%` }} />
         <div className="liqbar-short" />
       </div>
+      {note && <div className="liqbar-note">{note}</div>}
     </div>
   );
 }
+
