@@ -13,8 +13,9 @@
 import { createStore } from './store';
 
 type Host = 'futures' | 'spot';
-// well under Binance's 2400 / 6000 a minute: several tabs (and the phone on the same Wi-Fi) share one connection's limit
-const BUDGET: Record<Host, number> = { futures: 900, spot: 2400 };
+// half of Binance's 2400 / 6000 a minute — shared by every Crammer tab in this browser (see `shared` below),
+// leaving room for the phone on the same Wi-Fi
+const BUDGET: Record<Host, number> = { futures: 1200, spot: 3000 };
 const PARALLEL = 6;
 
 interface HostState {
@@ -27,6 +28,47 @@ const state: Record<Host, HostState> = {
   futures: { minute: 0, used: 0, inflight: 0, pausedUntil: 0 },
   spot: { minute: 0, used: 0, inflight: 0, pausedUntil: 0 },
 };
+
+/*
+ * All Crammer tabs in this browser share one internet connection, so they share one budget and one pause:
+ * the weight used this minute and "Binance said wait until …" live in localStorage, where every tab sees them.
+ */
+const shared = {
+  pause(host: Host): number {
+    try {
+      return +(localStorage.getItem(`term.bin.pause.${host}`) ?? 0) || 0;
+    } catch {
+      return 0;
+    }
+  },
+  setPause(host: Host, until: number) {
+    try {
+      if (until > shared.pause(host)) localStorage.setItem(`term.bin.pause.${host}`, String(until));
+    } catch {
+      /* private mode: this tab alone */
+    }
+  },
+  used(host: Host, minute: number): number {
+    try {
+      const v = JSON.parse(localStorage.getItem(`term.bin.used.${host}`) ?? 'null') as { m: number; w: number } | null;
+      return v && v.m === minute ? v.w : 0;
+    } catch {
+      return 0;
+    }
+  },
+  add(host: Host, minute: number, weight: number) {
+    try {
+      localStorage.setItem(`term.bin.used.${host}`, JSON.stringify({ m: minute, w: shared.used(host, minute) + weight }));
+    } catch {
+      /* private mode */
+    }
+  },
+};
+
+/** whether Binance has asked to wait right now (any tab) — charts then load from another source instead */
+export function binancePaused(host: Host = 'futures'): boolean {
+  return Math.max(state[host].pausedUntil, shared.pause(host)) > Date.now();
+}
 
 /** when Binance has asked us to wait (0 = not waiting) — for "loading again in 40 s" messages */
 export const binanceWait = createStore<{ until: number }>({ until: 0 });
@@ -59,7 +101,7 @@ export class BinanceBusyError extends Error {}
  * `background` work (scanners filling in hundreds of coins) gets three quarters of the budget, so what the
  * user just opened (a chart, the heatmap) never waits behind it.
  */
-export async function binanceFetch(url: string, init?: RequestInit, background = false): Promise<Response> {
+export async function binanceFetch(url: string, init?: RequestInit, background = false, failFast = false): Promise<Response> {
   const host = hostOf(url);
   if (!host) return fetch(url, init);
   const st = state[host];
@@ -67,8 +109,12 @@ export async function binanceFetch(url: string, init?: RequestInit, background =
   const budget = background ? Math.floor(BUDGET[host] * 0.75) : BUDGET[host];
   const parallel = background ? PARALLEL - 2 : PARALLEL;
   for (let attempt = 0; ; attempt++) {
-    // Binance asked us to wait
+    // Binance asked us (or another Crammer tab) to wait
+    st.pausedUntil = Math.max(st.pausedUntil, shared.pause(host));
+    if (st.pausedUntil > binanceWait.get().until) binanceWait.set({ until: st.pausedUntil });
     const pause = st.pausedUntil - Date.now();
+    // the caller has another source to try (a chart: Bybit / Binance spot) rather than waiting
+    if (pause > 0 && failFast) throw new BinanceBusyError('Binance is busy right now');
     if (pause > 0) {
       if (pause > MAX_WAIT) {
         const t = new Date(st.pausedUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
@@ -88,11 +134,14 @@ export async function binanceFetch(url: string, init?: RequestInit, background =
       st.minute = minute;
       st.used = 0;
     }
-    if (st.used + weight > budget && st.used > 0) {
-      await sleep((minute + 1) * 60_000 - Date.now() + 300);
+    // this minute's weight, counted across every open tab
+    const used = Math.max(st.used, shared.used(host, minute));
+    if (used + weight > budget && used > 0) {
+      await sleep((minute + 1) * 60_000 - Date.now() + 300 + Math.random() * 1500);
       continue;
     }
-    st.used += weight;
+    st.used = used + weight;
+    shared.add(host, minute, weight);
     st.inflight++;
     let res: Response;
     try {
@@ -105,6 +154,8 @@ export async function binanceFetch(url: string, init?: RequestInit, background =
     const body = await res.text().catch(() => '');
     const until = +(body.match(/banned until (\d{12,})/)?.[1] ?? 0);
     st.pausedUntil = Math.max(st.pausedUntil, until > Date.now() ? until + 1000 : (Math.floor(Date.now() / 60_000) + 1) * 60_000 + 2000 * (attempt + 1));
+    // every other Crammer tab stops too: nothing keeps knocking while Binance says wait
+    shared.setPause(host, st.pausedUntil);
     binanceWait.set({ until: Math.max(state.futures.pausedUntil, state.spot.pausedUntil) });
     if (attempt >= 6) throw new BinanceBusyError('Binance is busy right now — this fills in by itself in a moment');
   }

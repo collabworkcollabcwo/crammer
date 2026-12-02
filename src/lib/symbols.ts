@@ -334,6 +334,8 @@ export const coinOfBybitSymbol = (symbol: string): Coin | null => bybitCoin.get(
 const bybitLinear = new Set<string>();
 /** Bybit contracts on stocks, ETFs, commodities and currencies — never a crypto coin's, even with the same name */
 const bybitNonCrypto = new Set<string>();
+/** a crypto perp Bybit lists under exactly this name (BTCUSDT…) — the stand-in when Binance is busy */
+export const bybitHas = (symbol: string) => bybitLinear.has(symbol) && !bybitNonCrypto.has(symbol);
 /** whether Bybit's list of contracts has loaded yet */
 export const bybitListLoaded = () => bybitLinear.size > 0;
 /**

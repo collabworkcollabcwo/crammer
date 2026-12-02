@@ -1,7 +1,7 @@
-import { isBybitSymbol, isHlSymbol, isSpotInterval, isSpotSymbol, type Interval } from './symbols';
+import { bybitHas, isBybitSymbol, isHlSymbol, isSpotInterval, isSpotSymbol, type Interval } from './symbols';
 import { reconnectingWs } from './ws';
 
-import { binanceFetch } from './binanceGate';
+import { BinanceBusyError, binanceFetch, binancePaused } from './binanceGate';
 
 const REST = 'https://fapi.binance.com';
 const SPOT_REST = 'https://api.binance.com';
@@ -196,7 +196,12 @@ async function fetchHlKlines(coin: string, interval: Interval, limit: number, en
 }
 
 /** Where a market's candles come from, for the chart legend. */
+/** charts whose last load came from a stand-in while Binance futures was busy */
+const standInUsed = new Map<string, string>();
+
 export function sourceLabel(symbol: string): string {
+  const alt = standInUsed.get(symbol);
+  if (alt) return `${alt} (Binance busy)`;
   if (symbol.startsWith('ECB:')) return 'ECB daily reference rate';
   if (synthetic.has(symbol)) return 'calculated live';
   if (isBybitSymbol(symbol)) return 'Bybit Perp';
@@ -268,9 +273,24 @@ export async function fetchKlines(symbol: string, interval: Interval, limit = 50
   if ((isSpotSymbol(symbol) || spotMode(symbol)) && interval !== '1s') return fetchSpotKlines(symbol, interval, limit, endTime);
   const spot = isSpotInterval(interval);
   if (spot && noSpot.has(symbol)) return fetch1sFromTrades(symbol, endTime);
+  // Binance futures has asked to wait: load the same coin from Bybit's perp (prices within cents) or from
+  // Binance spot (a separate limit) right away, instead of keeping the chart waiting
+  if (!spot && binancePaused('futures')) {
+    const alt = await standIn(symbol, interval, limit, endTime);
+    if (alt) return alt;
+  }
   const q = new URLSearchParams({ symbol, interval, limit: String(spot ? Math.min(limit, 1000) : limit) });
   if (endTime) q.set('endTime', String(endTime));
-  const res = await binanceFetch(spot ? `${SPOT_REST}/api/v3/klines?${q}` : `${REST}/fapi/v1/klines?${q}`);
+  let res: Response;
+  try {
+    res = await binanceFetch(spot ? `${SPOT_REST}/api/v3/klines?${q}` : `${REST}/fapi/v1/klines?${q}`, undefined, false, !spot);
+  } catch (e) {
+    // Binance said wait on this very request: the stand-in now, or wait for Binance if there's none
+    const alt = !spot && (await standIn(symbol, interval, limit, endTime));
+    if (alt) return alt;
+    if (!(e instanceof BinanceBusyError)) throw e;
+    res = await binanceFetch(`${REST}/fapi/v1/klines?${q}`);
+  }
   if (spot && res.status === 400) {
     // no spot market for this coin → fall back to perp trades
     noSpot.add(symbol);
@@ -278,6 +298,7 @@ export async function fetchKlines(symbol: string, interval: Interval, limit = 50
   }
   if (!res.ok) throw new Error(`klines ${res.status}`);
   const rows: unknown[][] = await res.json();
+  if (!spot) standInUsed.delete(symbol);
   const now = Date.now();
   const out = rows.map((r) => rowToCandle(r, (r[6] as number) < now));
   // a perp younger than the asset: continue further back with an older market that tracks the same thing
@@ -288,6 +309,25 @@ export async function fetchKlines(symbol: string, interval: Interval, limit = 50
     return [...prev.filter((c) => !out.length || c.time < out[0].time), ...out];
   }
   return out;
+}
+
+/** the same market elsewhere while Binance futures is busy: Bybit's perp, else Binance spot; null if neither */
+async function standIn(symbol: string, interval: Interval, limit: number, endTime?: number): Promise<Candle[] | null> {
+  try {
+    if (bybitHas(symbol) && BYBIT_IV[interval]) {
+      const cs = await fetchBybitKlines(symbol, interval, limit, endTime);
+      standInUsed.set(symbol, 'Bybit Perp');
+      return cs;
+    }
+    if (spotListed.has(symbol)) {
+      const cs = await fetchSpotKlines(symbol, interval, limit, endTime);
+      standInUsed.set(symbol, 'Binance Spot');
+      return cs;
+    }
+  } catch {
+    /* fall through to waiting for Binance */
+  }
+  return null;
 }
 
 /**

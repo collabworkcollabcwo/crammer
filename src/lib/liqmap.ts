@@ -18,7 +18,7 @@
  * read). The totals are then scaled to the whole market with the open interest on OKX, Bitget and
  * Hyperliquid right now.
  */
-import { binanceFetch } from './binanceGate';
+import { binanceFetch, binancePaused } from './binanceGate';
 import { bybitListLoaded, bybitSymbolFor, loadOkxContracts, okxBaseFor, unitMult, type Coin } from './symbols';
 
 export type LiqRange = '24H' | '3D' | '7D' | '30D';
@@ -117,6 +117,28 @@ async function binanceKlines(sym: string, interval: string, count: number): Prom
   return out;
 }
 
+/** Bybit candles in the same shape (used while Binance is busy): no taker split, so buying counts as even */
+async function bybitKlines(sym: string, interval: string, count: number): Promise<LiqCandle[]> {
+  const iv = ({ '5min': '5', '15min': '15', '30min': '30', '1h': '60' } as Record<string, string>)[interval];
+  const out: LiqCandle[] = [];
+  let end: number | undefined;
+  while (out.length < count) {
+    const limit = Math.min(1000, count - out.length);
+    const r = await json<{ result: { list: string[][] } }>(`${BYBIT}/v5/market/kline?category=linear&symbol=${sym}&interval=${iv}&limit=${limit}${end ? `&end=${end}` : ''}`);
+    const rows = r.result?.list ?? [];
+    if (!rows.length) break;
+    const batch = rows.reverse().map((k) => {
+      const [open, high, low, close, vol, turnover] = [+k[1], +k[2], +k[3], +k[4], +k[5], +k[6]];
+      const vwap = vol > 0 && turnover > 0 ? Math.min(high, Math.max(low, turnover / vol)) : (high + low + close) / 3;
+      return { time: +k[0], open, high, low, close, vwap, buy: 0.5 };
+    });
+    out.unshift(...batch);
+    end = batch[0].time - 1;
+    if (rows.length < limit) break;
+  }
+  return out;
+}
+
 /** open interest in coins, by timestamp */
 async function binanceOI(sym: string, period: string, count: number): Promise<Map<number, number>> {
   const out = new Map<number, number>();
@@ -199,14 +221,14 @@ export async function buildLiqMap(coin: Coin, range: LiqRange): Promise<LiqMap> 
 
   const R = RANGE[range];
   const sym = `${coin}USDT`;
+  // Bybit's own name for the coin (before its list has loaded: the usual name, a miss just returns nothing)
+  const bySym = bybitSymbolFor(coin) ?? (bybitListLoaded() ? null : sym);
+  // Binance busy (it asked to wait): build from Bybit alone right away instead of waiting
+  const binBusy = binancePaused('futures') && !!bySym;
   const [candles, bin, byb] = await Promise.all([
-    binanceKlines(sym, R.binance, R.fetch),
-    binanceOI(sym, R.binance, R.fetch).catch(() => new Map<number, number>()),
-    (() => {
-      // Bybit's own name for the coin (before its list has loaded: the usual name, a miss just returns nothing)
-      const bySym = bybitSymbolFor(coin) ?? (bybitListLoaded() ? null : sym);
-      return bySym ? bybitOI(bySym, R.bybit, R.fetch).catch(() => new Map<number, number>()) : Promise.resolve(new Map<number, number>());
-    })(),
+    binBusy ? bybitKlines(bySym!, R.bybit, R.fetch) : binanceKlines(sym, R.binance, R.fetch).catch((e) => (bySym ? bybitKlines(bySym, R.bybit, R.fetch) : Promise.reject(e))),
+    binBusy ? Promise.resolve(new Map<number, number>()) : binanceOI(sym, R.binance, R.fetch).catch(() => new Map<number, number>()),
+    bySym ? bybitOI(bySym, R.bybit, R.fetch).catch(() => new Map<number, number>()) : Promise.resolve(new Map<number, number>()),
   ]);
   if (candles.length < 20) throw new Error(`No futures data for ${coin}`);
   if (!bin.size && !byb.size) throw new Error(`No open-interest history for ${coin}`);
