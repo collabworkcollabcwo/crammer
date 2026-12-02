@@ -6,7 +6,7 @@ import { BINANCE_SPOT_WS, BINANCE_WS, fetchOpenInterest, getPriceSource, loadSpo
 import { startMcap } from './mcap';
 import { useMemo } from 'react';
 import { createStore, useStore } from './store';
-import { coinsStore, getMyCoins, loadUniverse, meta, pairParts, type Coin, pairScale, coinOfBybitSymbol } from './symbols';
+import { coinsStore, getMyCoins, loadOkxContracts, loadUniverse, meta, okxContractSize, pairParts, type Coin, pairScale, coinOfBybitSymbol } from './symbols';
 import { reconnectingWs } from './ws';
 
 export interface Ticker {
@@ -76,7 +76,14 @@ export function useTicker(coin: Coin): Ticker | undefined {
 }
 
 const DAY = 86_400_000;
-const LS_KEY = 'term.liqs.v1';
+// v2: history saved before OKX contract sizes were awaited could hold OKX liquidations counted up to 100×
+// too big (a BTC contract is 0.01 BTC); it is dropped and refilled from the exchanges
+const LS_KEY = 'term.liqs.v2';
+try {
+  localStorage.removeItem('term.liqs.v1');
+} catch {
+  /* private mode */
+}
 
 /* ---------------- liquidation buffer ---------------- */
 
@@ -418,8 +425,11 @@ function startSpotTickers() {
 const okxToCoin = (inst: string): Coin | null => (typeof inst === 'string' && inst.endsWith('-USDT-SWAP') ? inst.slice(0, -10) : null);
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-function okxDetailToLiq(coin: Coin, d: any): Liq {
+/** null when the coin's OKX contract size isn't known — never counted with a guessed size */
+function okxDetailToLiq(coin: Coin, d: any): Liq | null {
+  const ct = okxContractSize(coin);
   const price = +d.bkPx;
+  if (!ct || !(price > 0)) return null;
   const isLong = d.posSide === 'long' || (d.posSide === 'net' && d.side === 'sell');
   return {
     id: `OKX-${d.ts}-${coin}-${d.sz}-${d.bkPx}`,
@@ -428,7 +438,7 @@ function okxDetailToLiq(coin: Coin, d: any): Liq {
     exch: 'OKX',
     side: isLong ? 'long' : 'short',
     price,
-    usd: price * +d.sz * meta(coin).okxCtVal,
+    usd: price * +d.sz * ct,
   };
 }
 
@@ -443,7 +453,10 @@ function startOkx() {
       for (const row of m.data) {
         const coin = okxToCoin(row.instId);
         if (!coin) continue;
-        for (const d of row.details ?? []) pushLiq(okxDetailToLiq(coin, d));
+        for (const d of row.details ?? []) {
+          const l = okxDetailToLiq(coin, d);
+          if (l) pushLiq(l);
+        }
       }
     },
   });
@@ -465,7 +478,10 @@ async function backfillOkx(coins: Coin[]) {
         const j = await res.json();
         const details = (j.data?.[0]?.details ?? []) as { ts: string }[];
         if (j.code !== '0' || !details.length) break;
-        details.forEach((d) => pushLiq(okxDetailToLiq(c.coin, d), false));
+        details.forEach((d) => {
+          const l = okxDetailToLiq(c.coin, d);
+          if (l) pushLiq(l, false);
+        });
         const oldest = Math.min(...details.map((d) => +d.ts));
         earliest = Math.min(earliest, oldest);
         if (oldest < cutoff || details.length < 100) break;
@@ -549,8 +565,11 @@ export function startMarket() {
   seedTickers();
   startBinance();
   let stopBybit = startBybit();
-  startOkx();
-  backfillOkx(getMyCoins());
+  // OKX reports liquidations in contracts: wait for the contract sizes before listening
+  loadOkxContracts().then(() => {
+    startOkx();
+    backfillOkx(getMyCoins());
+  });
   // when coins are added to the ticker bar: fetch their liquidation history + OI and resubscribe Bybit
   let prevCoins = getMyCoins();
   coinsStore.subscribe(() => {

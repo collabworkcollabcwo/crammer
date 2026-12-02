@@ -439,16 +439,32 @@ export async function loadUniverse() {
     hlSymbols.add(ix.hl);
   }
   publishUniverse();
-  try {
-    const res = await fetch('https://www.okx.com/api/v5/public/instruments?instType=SWAP');
-    const j = await res.json();
-    for (const i of j.data ?? []) {
-      if (typeof i.instId === 'string' && i.instId.endsWith('-USDT-SWAP')) okxCtVal.set(i.instId.replace('-USDT-SWAP', ''), +i.ctVal);
-    }
-  } catch {
-    /* OKX sizes fall back to 1 */
-  }
+  await loadOkxContracts();
 }
+
+let okxLoading: Promise<void> | null = null;
+/**
+ * OKX contract sizes (one BTC contract is 0.01 BTC, not 1). Liquidations and anything else measured in
+ * OKX contracts must wait for these — counted with a guessed size of 1 they come out up to 100× too big.
+ */
+export function loadOkxContracts(): Promise<void> {
+  okxLoading ??= (async () => {
+    for (let attempt = 0; attempt < 5 && !okxCtVal.size; attempt++) {
+      try {
+        const res = await fetch('https://www.okx.com/api/v5/public/instruments?instType=SWAP');
+        const j = await res.json();
+        for (const i of j.data ?? []) {
+          if (typeof i.instId === 'string' && i.instId.endsWith('-USDT-SWAP') && +i.ctVal > 0) okxCtVal.set(i.instId.replace('-USDT-SWAP', ''), +i.ctVal);
+        }
+      } catch {
+        await new Promise((r) => setTimeout(r, 3000 * (attempt + 1)));
+      }
+    }
+  })();
+  return okxLoading;
+}
+/** an OKX contract's size in coins, or null while unknown (never a guess) */
+export const okxContractSize = (coin: Coin): number | null => okxCtVal.get(coin) ?? null;
 
 export type Interval = '1s' | '1m' | '5m' | '15m' | '1h' | '2h' | '4h' | '1d' | '1w';
 export const INTERVALS: Interval[] = ['1s', '1m', '5m', '15m', '1h', '2h', '4h', '1d', '1w'];
