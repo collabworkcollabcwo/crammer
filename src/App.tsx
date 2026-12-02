@@ -14,7 +14,7 @@ import { INTERVALS, type Coin, type Interval } from './lib/symbols';
 import { ChartWindow } from './windows/ChartWindow';
 import { execute } from './windows/commands';
 import { buildMenu, doRedo, doUndo, handleShortcut } from './windows/menu';
-import { activeChart, focusWindow, history, KIND_LABEL, updateWindow } from './windows/workspace';
+import { activeChart, closeWindow, focusWindow, history, KIND_LABEL, updateWindow } from './windows/workspace';
 import { fullMap, FullScreenMap, HeatmapWindow, toggleFullMap } from './windows/HeatmapWindow';
 import { HelpWindow } from './windows/HelpWindow';
 import { HyperliquidWindow } from './windows/HyperliquidWindow';
@@ -53,9 +53,15 @@ const LAUNCH: { label: string; cmd: string; title: string; kind?: WinKind }[] = 
   { label: '?', cmd: 'HELP', title: 'Help' },
 ];
 
-/** Home: the normal screen — no full-screen map, no window filling the screen (the layout itself stays). */
+/** windows a top-bar button opened (they weren't open before): Home, or the button again, puts them away */
+const openedByBar = new Set<string>();
+
+/** Home: the normal screen — no full-screen map, nothing filling the screen, and windows that a top-bar
+ *  button opened put away again (the rest of the layout stays as it was). */
 function goHome() {
   fullMap.set({ mode: null });
+  for (const id of openedByBar) closeWindow(id);
+  openedByBar.clear();
   const s = workspace.get();
   if (s.wins.some((w) => w.max)) workspace.set({ wins: s.wins.map((w) => (w.max ? { ...w, max: false } : w)) });
 }
@@ -70,12 +76,15 @@ function openFull(b: (typeof LAUNCH)[number]) {
   const s = workspace.get();
   const cur = b.kind === 'chart' ? activeChart() : s.wins.find((w) => w.kind === b.kind);
   if (cur && cur.max && !cur.min && s.focused === cur.id) {
-    updateWindow(cur.id, { max: false });
+    // pressed again: a window this button opened goes away again; one from the layout goes back to its spot
+    if (openedByBar.delete(cur.id)) closeWindow(cur.id);
+    else updateWindow(cur.id, { max: false });
     return;
   }
   if (cur) focusWindow(cur.id);
   else execute(b.cmd);
   const id = cur?.id ?? workspace.get().focused;
+  if (!cur && id) openedByBar.add(id);
   if (id) updateWindow(id, { max: true });
 }
 
@@ -246,7 +255,7 @@ function TopBar() {
   };
   return (
     <header className="top">
-      <button className="brand" onClick={goHome} title="Home: back to your normal screen (closes the full-screen map, puts full-screen windows back)">
+      <button className="brand" onClick={goHome} title="Home: back to your normal screen (closes the full-screen map and windows opened from the top bar, puts full-screen windows back)">
         <span className="brand-mark">◆</span> CRAM<span className="brand-dim">TERMINAL</span>
       </button>
       {/* every section can be dragged to another spot (grab it anywhere outside its buttons, or on them and move) */}

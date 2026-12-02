@@ -3,12 +3,16 @@
  *
  * Nobody publishes real liquidation prices, so (like CoinGlass, Hyblock, Bitcoin Counterflow) this is a
  * model built from open interest:
- *  - when open interest rises during a candle, that many new positions were opened around its price —
- *    every contract has a long and a short side;
- *  - spread over the leverage traders typically use (5× … 100×), each new long would be liquidated a
- *    known distance below that price and each short the same distance above;
+ *  - when open interest rises during a candle, that many new positions were opened — every contract has
+ *    a long and a short side — at the prices actually traded (the candle's volume-weighted price, spread
+ *    over its range);
+ *  - the side that was aggressive (market orders, measured by taker buy vs sell volume) is mostly
+ *    retail on high leverage; the passive side (limit orders: market makers, funds) on low leverage —
+ *    so longs and shorts get their own leverage mix, and each position is liquidated at entry ∓ 1/leverage
+ *    (less the exchange's maintenance margin for that coin, and never above its maximum leverage);
  *  - those levels pile up into bands; a band disappears once price trades through it (those positions
- *    are gone), and when open interest falls, every band shrinks in proportion (positions closed).
+ *    are gone); when open interest falls every band shrinks in proportion, and old positions slowly
+ *    fade (half of them closed after about a week), since traders close positions all the time.
  *
  * Open-interest history comes from Binance and Bybit (the two biggest markets, the ones a browser may
  * read). The totals are then scaled to the whole market with the open interest on OKX, Bitget and
@@ -27,17 +31,31 @@ const RANGE: Record<LiqRange, { binance: string; bybit: string; ms: number; show
   '30D': { binance: '1h', bybit: '1h', ms: 3_600_000, show: 710, fetch: 710, pad: 0.11 },
 };
 
-/** the leverage traders open with, and how much of the open interest each takes */
-const LEVERAGE: [number, number][] = [
-  [5, 0.08],
-  [10, 0.22],
-  [20, 0.22],
-  [25, 0.18],
-  [50, 0.18],
-  [100, 0.12],
+/** the aggressive side (market orders, mostly retail) runs high leverage … */
+const LEV_TAKER: [number, number][] = [
+  [10, 0.12],
+  [20, 0.2],
+  [25, 0.2],
+  [50, 0.26],
+  [100, 0.22],
 ];
-/** maintenance margin: positions are closed a little before the full 1/leverage move */
-const MMR = 0.004;
+/** … the passive side (limit orders: market makers, funds) low leverage */
+const LEV_MAKER: [number, number][] = [
+  [3, 0.25],
+  [5, 0.3],
+  [10, 0.27],
+  [20, 0.18],
+];
+/** half of the positions are closed again after about a week, even when open interest looks flat */
+const HALF_LIFE_MS = 7 * 86_400_000;
+
+/** Binance's lowest-tier maintenance margin and the highest leverage it allows, per coin */
+function marginOf(coin: string): { mmr: number; maxLev: number } {
+  if (coin === 'BTC') return { mmr: 0.004, maxLev: 125 };
+  if (coin === 'ETH') return { mmr: 0.005, maxLev: 125 };
+  if (['SOL', 'XRP', 'BNB', 'DOGE'].includes(coin)) return { mmr: 0.005, maxLev: 100 };
+  return { mmr: 0.01, maxLev: 50 };
+}
 export const BUCKETS = 360;
 
 export interface LiqCandle {
@@ -46,6 +64,10 @@ export interface LiqCandle {
   high: number;
   low: number;
   close: number;
+  /** volume-weighted price: where the candle's trading actually happened */
+  vwap: number;
+  /** share of the volume that was aggressive buying (0…1) */
+  buy: number;
 }
 
 export interface LiqMap {
@@ -81,7 +103,13 @@ async function binanceKlines(sym: string, interval: string, count: number): Prom
     const limit = Math.min(1500, count - out.length);
     const rows = await json<(string | number)[][]>(`${BIN}/fapi/v1/klines?symbol=${sym}&interval=${interval}&limit=${limit}${end ? `&endTime=${end}` : ''}`);
     if (!rows.length) break;
-    out.unshift(...rows.map((k) => ({ time: +k[0], open: +k[1], high: +k[2], low: +k[3], close: +k[4] })));
+    out.unshift(
+      ...rows.map((k) => {
+        const [open, high, low, close, vol, qv, takerQv] = [+k[1], +k[2], +k[3], +k[4], +k[5], +k[7], +k[10]];
+        const vwap = vol > 0 && qv > 0 ? Math.min(high, Math.max(low, qv / vol)) : (high + low + close) / 3;
+        return { time: +k[0], open, high, low, close, vwap, buy: qv > 0 ? Math.min(1, Math.max(0, takerQv / qv)) : 0.5 };
+      }),
+    );
     end = +rows[0][0] - 1;
     if (rows.length < limit) break;
   }
@@ -198,6 +226,8 @@ export async function buildLiqMap(coin: Coin, range: LiqRange): Promise<LiqMap> 
   };
 
   const firstShown = candles.length - shown.length;
+  const { mmr, maxLev } = marginOf(coin);
+  const fade = Math.pow(0.5, R.ms / HALF_LIFE_MS);
   const cells = new Float32Array(shown.length * BUCKETS);
   const oiAt = (m: Map<number, number>, t: number) => m.get(t);
 
@@ -213,19 +243,37 @@ export async function buildLiqMap(coin: Coin, range: LiqRange): Promise<LiqMap> 
       dQty += e - s;
       prevQty += s;
     }
-    const px = (c.high + c.low + c.close) / 3;
     if (dQty > 0) {
-      // new positions: a long and a short side, liquidated below / above
-      const usd = dQty * px * scale;
-      for (const [lev, w] of LEVERAGE) {
-        deposit(px * (1 - 1 / lev + MMR), usd * w);
-        deposit(px * (1 + 1 / lev - MMR), usd * w);
+      // new positions — a long and a short side — entered where the candle actually traded
+      const usd = dQty * c.vwap * scale;
+      const entries: [number, number][] = [
+        [c.vwap, 0.5],
+        [(c.vwap + c.low) / 2, 0.25],
+        [(c.vwap + c.high) / 2, 0.25],
+      ];
+      for (const [side, takerShare] of [
+        [1, c.buy], // longs: aggressive when buyers hit the asks
+        [-1, 1 - c.buy], // shorts: aggressive when sellers hit the bids
+      ] as const) {
+        for (const [profile, share] of [
+          [LEV_TAKER, takerShare],
+          [LEV_MAKER, 1 - takerShare],
+        ] as const) {
+          for (const [lev0, w] of profile) {
+            const lev = Math.min(lev0, maxLev);
+            const dist = 1 / lev - mmr;
+            if (dist <= 0) continue;
+            for (const [entry, ew] of entries) deposit(entry * (1 - side * dist), usd * share * w * ew);
+          }
+        }
       }
     } else if (dQty < 0 && prevQty > 0) {
       // positions closed: every band shrinks in proportion
       const keep = Math.max(0, 1 - -dQty / prevQty);
       for (let k = 0; k < BUCKETS; k++) active[k] *= keep;
     }
+    // and traders close positions all the time, even when the totals look flat
+    for (let k = 0; k < BUCKETS; k++) active[k] *= fade;
 
     // 2) price traded through these levels during the candle: those positions are liquidated — including
     //    any opened in this same candle whose level the candle already reached

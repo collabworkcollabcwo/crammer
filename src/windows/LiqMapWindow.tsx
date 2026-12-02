@@ -3,9 +3,10 @@ import { CoinSearch } from '../components/CoinSearch';
 import { fmtPrice, fmtUsd } from '../lib/format';
 import { useNow, useSize } from '../lib/hooks';
 import { BUCKETS, buildLiqMap, cachedLiqMap, LIQ_RANGES, magnets, type LiqMap, type LiqRange } from '../lib/liqmap';
-import { useTicker } from '../lib/market';
+import { market, useTicker, type Liq } from '../lib/market';
+import { useStore } from '../lib/store';
 import { MONO } from '../lib/theme';
-import type { Coin } from '../lib/symbols';
+import { meta, type Coin } from '../lib/symbols';
 import { WindowFrame } from './WindowFrame';
 import { setWinProps, type Win } from './workspace';
 
@@ -61,6 +62,15 @@ function niceStep(span: number, n: number) {
 const TIME_STEP_H: Record<LiqRange, number> = { '24H': 3, '3D': 12, '7D': 24, '30D': 72 };
 
 type Hover = { x: number; y: number; col: number; k: number; inProfile: boolean } | null;
+
+/** real liquidations of this coin big enough to show (small ones would only be noise) */
+function realLiqs(liqs: Liq[], m: LiqMap): Liq[] {
+  const min = Math.max(5_000, meta(m.coin).bigLiq / 25);
+  const t0 = m.candles[0].time;
+  const t1 = m.candles[m.candles.length - 1].time + m.stepMs;
+  return liqs.filter((l) => l.coin === m.coin && l.usd >= min && l.ts >= t0 && l.ts <= t1);
+}
+const liqRadius = (usd: number) => Math.min(8, 1.8 + Math.sqrt(usd / 50_000));
 /** what's on screen: candles c0..c1 (fractional) and prices p0..p1 */
 type View = { c0: number; c1: number; p0: number; p1: number };
 
@@ -94,6 +104,8 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
   const [loading, setLoading] = useState(false);
   const [hover, setHover] = useState<Hover>(null);
   const [dragging, setDragging] = useState(false);
+  const allLiqs = useStore(market, (s) => s.liqs);
+  const shownLiqs = useMemo(() => (map ? realLiqs(allLiqs, map) : []), [allLiqs, map]);
   const [searching, setSearching] = useState<CSSProperties | null>(null);
   const [kick, setKick] = useState(0);
   const searchBtn = useRef<HTMLButtonElement>(null);
@@ -305,6 +317,19 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
       ctx.fillRect(x - bodyW / 2, Math.min(yo, yc), bodyW, Math.max(1, Math.abs(yc - yo)));
     }
     ctx.globalAlpha = 1;
+    // real liquidations that happened (Binance · Bybit · OKX): red = longs wiped out, green = shorts
+    for (const l of shownLiqs) {
+      const x = xOf((l.ts - map.candles[0].time) / map.stepMs - 0.5);
+      const y = yOf(l.price);
+      if (x < -10 || x > plotW + 10 || y < -10 || y > plotH + 10) continue;
+      ctx.beginPath();
+      ctx.arc(x, y, liqRadius(l.usd), 0, Math.PI * 2);
+      ctx.fillStyle = l.side === 'long' ? 'rgba(255,92,122,0.85)' : 'rgba(61,220,151,0.85)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
     // the price now: a short marker from the latest candle to the tag, not a line through the whole map
     if (price) {
       const y = Math.round(yOf(price)) + 0.5;
@@ -494,7 +519,7 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
       pill(ctx, axisPx(coin, p), axisX + 3, y, '#2a313c', '#e9eef5');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [map, size.w, size.h, plotW, plotH, live, price, hover, dragging, showProfile, mag, coin, V?.c0, V?.c1, V?.p0, V?.p1]);
+  }, [map, size.w, size.h, plotW, plotH, live, price, hover, dragging, showProfile, mag, coin, shownLiqs, V?.c0, V?.c1, V?.p0, V?.p1]);
 
   /* ---------- zoom (scroll) and move (drag); double-click resets ---------- */
   const vRef = useRef(V);
@@ -587,6 +612,20 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
     if (dragging) return null;
     const ref = hover.col === map.candles.length - 1 && live ? live : map.candles[hover.col].close;
     const shorts = p > ref;
+    // a real liquidation dot under the cursor?
+    let real: Liq | null = null;
+    if (V && !hover.inProfile) {
+      let best = 9;
+      for (const l of shownLiqs) {
+        const x = (((l.ts - map.candles[0].time) / map.stepMs - 0.5) - V.c0 + 0.5) * (plotW / (V.c1 - V.c0));
+        const y = (1 - (l.price - V.p0) / (V.p1 - V.p0)) * plotH;
+        const d = Math.hypot(x - hover.x, y - hover.y);
+        if (d < Math.max(best, liqRadius(l.usd) + 3)) {
+          best = d;
+          real = l;
+        }
+      }
+    }
     const left = hover.x + 268 > size.w ? hover.x - 256 : hover.x + 16;
     const top = Math.min(Math.max(8, hover.y - 40), plotH - 110);
     return (
@@ -601,6 +640,12 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
           <b>{v > 0 ? fmtUsd(v) : '—'}</b>
         </div>
         {v > 0 && <div className={`lm-tip-side ${shorts ? 'short' : 'long'}`}>{shorts ? '▲ Shorts would be liquidated here' : '▼ Longs would be liquidated here'}</div>}
+        {real && (
+          <div className={`lm-tip-real ${real.side === 'long' ? 'long' : 'short'}`}>
+            ● Real liquidation: {real.side === 'long' ? 'longs' : 'shorts'} <b>{fmtUsd(real.usd)}</b> at {axisPx(coin, real.price)} ·{' '}
+            {new Date(real.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })} · {real.exch}
+          </div>
+        )}
       </div>
     );
   })();
@@ -696,6 +741,10 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
             <em title={`Open-interest history from ${map.sources.filter((s) => s === 'Binance' || s === 'Bybit').join(' + ')}, scaled ×${map.scale.toFixed(2)} to the open interest on ${map.sources.join(', ')}`}>
               estimate · {map.sources.join(' · ')}
             </em>
+            <span className="lm-dot-key" title="Liquidations that really happened (Binance, Bybit, OKX) while Crammer was open, last 24 hours — red: longs, green: shorts. When price sweeps a band and dots appear on it, the band was right.">
+              <i className="long" />
+              <i className="short" /> real liquidations
+            </span>
             <em className="lm-hint">scroll to zoom · drag to move · double-click to reset</em>
             <a href="https://www.coinglass.com/pro/futures/LiquidationHeatMap" target="_blank" rel="noreferrer" title="Compare with CoinGlass">
               CoinGlass ↗
