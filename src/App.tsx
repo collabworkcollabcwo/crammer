@@ -43,10 +43,9 @@ const RENDER: Record<WinKind, (p: { win: Win; focused: boolean }) => ReactElemen
 
 const LAUNCH: { label: string; cmd: string; title: string; kind?: WinKind }[] = [
   { label: 'Chart', cmd: 'BTC G', title: 'Chart', kind: 'chart' },
-  { label: 'Heatmap', cmd: 'HM', title: 'Heatmap: gainers, losers, volume, top coins, stocks', kind: 'heatmap' },
+  { label: 'Heatmap', cmd: 'LM', title: 'Liquidation heatmap: where leverage would get liquidated', kind: 'liqmap' },
   { label: 'Volume', cmd: 'VOL', title: 'Good vs bad volume benchmark', kind: 'vol' },
   { label: 'Liqs', cmd: 'LIQ', title: 'Live liquidations', kind: 'liq' },
-  { label: 'Liq heatmap', cmd: 'LM', title: 'Liquidation heatmap: where leverage would get liquidated', kind: 'liqmap' },
   { label: 'Watch', cmd: 'W', title: 'Watchlist', kind: 'watch' },
   { label: 'Hyperliquid', cmd: 'HL', title: 'Hyperliquid', kind: 'hl' },
   { label: 'Tile', cmd: 'TILE', title: 'Arrange windows in a grid' },
@@ -154,6 +153,16 @@ function PriceSourceSwitch() {
       </button>
     </div>
   );
+}
+
+// the "Heatmap" button is the liquidation heatmap now (the squares map lives on in Crypto map / Stock map):
+// a saved button order gets it in the old Heatmap's spot
+try {
+  const saved: string[] = JSON.parse(localStorage.getItem('term.launch.v1') || '[]');
+  const i = saved.indexOf('HM');
+  if (i >= 0) localStorage.setItem('term.launch.v1', JSON.stringify(saved.filter((x) => x !== 'LM').map((x) => (x === 'HM' ? 'LM' : x))));
+} catch {
+  /* keep the default order */
 }
 
 const launchOrder = orderStore(
