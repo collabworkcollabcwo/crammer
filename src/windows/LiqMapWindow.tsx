@@ -396,12 +396,17 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
       const r = el.getBoundingClientRect();
       const x = e.clientX - r.left;
       const y = e.clientY - r.top;
-      // sideways swipe on a trackpad: move through time
-      if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+      // a mouse wheel clicks in big whole steps; a trackpad sends small, smooth (often sideways) amounts;
+      // a trackpad pinch arrives as a wheel with ctrl held
+      const pinch = e.ctrlKey;
+      const mouseWheel = !pinch && (e.deltaMode !== 0 || (e.deltaX === 0 && Math.abs(e.deltaY) >= 40 && Number.isInteger(e.deltaY)));
+      if (!pinch && !mouseWheel) {
+        // two-finger scroll (or shift + wheel): move the map, sideways through time, up / down through prices
         const dc = (e.deltaX / plotW) * (v.c1 - v.c0);
-        return setView(clampView({ ...v, c0: v.c0 + dc, c1: v.c1 + dc }, map));
+        const dp = (-e.deltaY / plotH) * (v.p1 - v.p0);
+        return setView(clampView({ c0: v.c0 + dc, c1: v.c1 + dc, p0: v.p0 + dp, p1: v.p1 + dp }, map));
       }
-      const f = Math.exp(Math.max(-0.5, Math.min(0.5, e.deltaY * (e.ctrlKey ? 0.01 : 0.0018))));
+      const f = Math.exp(Math.max(-0.5, Math.min(0.5, e.deltaY * (pinch ? 0.01 : 0.0018))));
       const onAxis = x >= plotW; // the price numbers / profile: prices only
       const onTime = y >= plotH; // the dates: time only
       const fx = Math.min(1, Math.max(0, x / plotW));
@@ -581,7 +586,7 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
             <em title={`Open-interest history from ${map.sources.filter((s) => s === 'Binance' || s === 'Bybit').join(' + ')}, scaled ×${map.scale.toFixed(2)} to the open interest on ${map.sources.join(', ')}`}>
               estimate · {map.sources.join(' · ')}
             </em>
-            <em className="lm-hint">scroll zoom · drag move · double-click reset</em>
+            <em className="lm-hint">drag or two-finger scroll to move · wheel or pinch to zoom · double-click to reset</em>
             <a href="https://www.coinglass.com/pro/futures/LiquidationHeatMap" target="_blank" rel="noreferrer" title="Compare with CoinGlass">
               CoinGlass ↗
             </a>
