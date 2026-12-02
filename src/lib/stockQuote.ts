@@ -45,6 +45,37 @@ async function fetchQuote(ticker: string): Promise<StockQuote | null> {
   return { price, pct: num(q.change_pct), session: 'regular', at: q.last_timedate ?? '', exchange: q.exchange ?? '' };
 }
 
+/** New York exchanges as CNBC names them */
+const US_EXCHANGE = /NASDAQ|NYSE|CBOE|BATS|AMEX|ARCA/i;
+const listingCache = new Map<string, Promise<boolean>>();
+/**
+ * Is CNBC's quote for this ticker the same thing the chart shows? A perp's ticker isn't always the share's
+ * (BYD the Chinese carmaker vs BYD = Boyd Gaming, STXX vs an ETF, NOKIA in Helsinki in euros), so it must be
+ * a New York listing, in US dollars, priced within 25% of the chart.
+ */
+export function usListing(ticker: string, chartPrice: () => number | undefined): Promise<boolean> {
+  let p = listingCache.get(ticker);
+  if (!p) {
+    p = (async () => {
+      const r = await fetch(URL + encodeURIComponent(ticker));
+      const q = r.ok ? (await r.json())?.FormattedQuoteResult?.FormattedQuote?.[0] : null;
+      if (!q || q.code !== 0 || q.currencyCode !== 'USD' || !US_EXCHANGE.test(q.exchange ?? '')) return false;
+      // the chart's own price (wait a little for it to arrive)
+      let mine = chartPrice();
+      for (let i = 0; i < 20 && !mine; i++) {
+        await new Promise((res) => setTimeout(res, 500));
+        mine = chartPrice();
+      }
+      const theirs = num(q.last);
+      return !!mine && theirs > 0 && theirs / mine > 0.8 && theirs / mine < 1.25;
+    })().catch(() => false);
+    // a failed check (offline) is tried again next time
+    p.then((ok) => ok || listingCache.delete(ticker));
+    listingCache.set(ticker, p);
+  }
+  return p;
+}
+
 type Sub = { cbs: Set<(q: StockQuote | null) => void>; last: StockQuote | null; timer: ReturnType<typeof setInterval> | null };
 const subs = new Map<string, Sub>();
 

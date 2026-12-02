@@ -2,6 +2,7 @@
  * Live market feed: tickers, funding, open interest (Binance USDⓈ-M perps)
  * + liquidations aggregated from Binance, Bybit and OKX.
  */
+import { binanceFetch } from './binanceGate';
 import { BINANCE_SPOT_WS, BINANCE_WS, fetchKlines, fetchOpenInterest, getPriceSource, loadSpotListed, onPriceSource, spotMode } from './binance';
 import { startMcap } from './mcap';
 import { useMemo } from 'react';
@@ -147,7 +148,7 @@ function restoreLiqs() {
 
 /** Binance funding intervals that aren't the default 8h (most coins pay every 4h, a few every hour) */
 const binanceFundingHours = new Map<string, number>();
-fetch('https://fapi.binance.com/fapi/v1/fundingInfo')
+binanceFetch('https://fapi.binance.com/fapi/v1/fundingInfo')
   .then((r) => r.json())
   .then((rows: { symbol: string; fundingIntervalHours: number }[]) => {
     for (const r of rows) if (r.fundingIntervalHours > 0) binanceFundingHours.set(r.symbol, r.fundingIntervalHours);
@@ -497,7 +498,7 @@ function startSpotTickers() {
       }
       return { tickers };
     });
-  fetch(`https://api.binance.com/api/v3/ticker/24hr?symbols=${encodeURIComponent(JSON.stringify([...bySym.keys()]))}`)
+  binanceFetch(`https://api.binance.com/api/v3/ticker/24hr?symbols=${encodeURIComponent(JSON.stringify([...bySym.keys()]))}`)
     .then((r) => r.json())
     .then((rows) => Array.isArray(rows) && put(rows))
     .catch(() => {});
@@ -611,7 +612,7 @@ async function pollOi() {
 /** One REST call for every perp's 24h stats, so prices show before the websocket's first tick. */
 async function seedTickers() {
   try {
-    const res = await fetch('https://fapi.binance.com/fapi/v1/ticker/24hr');
+    const res = await binanceFetch('https://fapi.binance.com/fapi/v1/ticker/24hr');
     const rows = (await res.json()) as { symbol: string; lastPrice: string; openPrice: string; highPrice: string; lowPrice: string; priceChangePercent: string; quoteVolume: string }[];
     market.set((s) => {
       const tickers = { ...s.tickers };

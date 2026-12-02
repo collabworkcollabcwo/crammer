@@ -95,9 +95,11 @@ export function AboutPanel({ coin, onClose }: { coin: Coin; onClose: () => void 
                 )}
               </div>
             ))}
-            <a className="about-more" href={about.url} target="_blank" rel="noreferrer">
-              Read more on {about.source} ↗
-            </a>
+            {about.source !== 'Crammer' && (
+              <a className="about-more" href={about.url} target="_blank" rel="noreferrer">
+                Read more on {about.source} ↗
+              </a>
+            )}
           </>
         )}
         <div className="about-venue">

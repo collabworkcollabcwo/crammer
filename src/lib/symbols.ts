@@ -1,3 +1,4 @@
+import { binanceFetch } from './binanceGate';
 import { createStore, useStore } from './store';
 
 /** Base asset of a Binance USDT perpetual, e.g. "BTC", "DOGE", "1000PEPE". */
@@ -35,16 +36,17 @@ const HL_INDEXES: { id: Coin; hl: string; name: string }[] = [
 const hlSymbols = new Set<string>();
 
 /** Currencies with a live market on Binance spot (USDT ≈ USD there, 24/7). */
+// Binance spot quotes these against USDT (≈ the dollar, but it trades a little off $1): named as such
 const SPOT_FX: { id: Coin; symbol: string; name: string; words: string }[] = [
-  { id: 'USDTRY', symbol: 'USDTTRY', name: 'US dollar / Turkish lira', words: 'TRY LIRA TURKEY' },
-  { id: 'USDARS', symbol: 'USDTARS', name: 'US dollar / Argentine peso', words: 'ARS PESO ARGENTINA' },
-  { id: 'USDMXN', symbol: 'USDTMXN', name: 'US dollar / Mexican peso', words: 'MXN PESO MEXICO' },
-  { id: 'USDZAR', symbol: 'USDTZAR', name: 'US dollar / South African rand', words: 'ZAR RAND SOUTH AFRICA' },
-  { id: 'USDIDR', symbol: 'USDTIDR', name: 'US dollar / Indonesian rupiah', words: 'IDR RUPIAH INDONESIA' },
-  { id: 'USDCOP', symbol: 'USDTCOP', name: 'US dollar / Colombian peso', words: 'COP PESO COLOMBIA' },
-  { id: 'USDTHB', symbol: 'USDTTHB', name: 'US dollar / Thai baht', words: 'THB BAHT THAILAND' },
-  { id: 'USDKZT', symbol: 'USDTKZT', name: 'US dollar / Kazakh tenge', words: 'KZT TENGE KAZAKHSTAN' },
-  { id: 'USDAED', symbol: 'USDTAED', name: 'US dollar / UAE dirham', words: 'AED DIRHAM UAE DUBAI EMIRATES' },
+  { id: 'USDTRY', symbol: 'USDTTRY', name: 'Tether (USDT) / Turkish lira', words: 'TRY LIRA TURKEY' },
+  { id: 'USDARS', symbol: 'USDTARS', name: 'Tether (USDT) / Argentine peso', words: 'ARS PESO ARGENTINA' },
+  { id: 'USDMXN', symbol: 'USDTMXN', name: 'Tether (USDT) / Mexican peso', words: 'MXN PESO MEXICO' },
+  { id: 'USDZAR', symbol: 'USDTZAR', name: 'Tether (USDT) / South African rand', words: 'ZAR RAND SOUTH AFRICA' },
+  { id: 'USDIDR', symbol: 'USDTIDR', name: 'Tether (USDT) / Indonesian rupiah', words: 'IDR RUPIAH INDONESIA' },
+  { id: 'USDCOP', symbol: 'USDTCOP', name: 'Tether (USDT) / Colombian peso', words: 'COP PESO COLOMBIA' },
+  { id: 'USDTHB', symbol: 'USDTTHB', name: 'Tether (USDT) / Thai baht', words: 'THB BAHT THAILAND' },
+  { id: 'USDKZT', symbol: 'USDTKZT', name: 'Tether (USDT) / Kazakh tenge', words: 'KZT TENGE KAZAKHSTAN' },
+  { id: 'USDAED', symbol: 'USDTAED', name: 'Tether (USDT) / UAE dirham', words: 'AED DIRHAM UAE DUBAI EMIRATES' },
 ];
 const spotSymbols = new Set<string>();
 /** a Binance spot market (live currencies), as stored in a coin's `binance` field */
@@ -54,7 +56,7 @@ export const isSpotSymbol = (symbol: string) => spotSymbols.has(symbol);
 const SYNTHETIC: { id: Coin; symbol: string; name: string; asset: CoinMeta['asset']; words: string }[] = [
   { id: 'DXY', symbol: 'SYN:DXY', name: 'US dollar index (DXY)', asset: 'index', words: 'DXY DOLLAR INDEX USD INDEX US DOLLAR' },
   { id: 'BTC.D', symbol: 'SYN:BTC.D', name: 'Bitcoin dominance', asset: 'index', words: 'BTC DOMINANCE BTCD BITCOIN DOMINANCE' },
-  { id: 'ALT.D', symbol: 'SYN:ALT.D', name: 'Altcoin dominance (all but Bitcoin)', asset: 'index', words: 'ALT DOMINANCE ALTD ALTCOIN DOMINANCE ALTS OTHERS' },
+  { id: 'ALT.D', symbol: 'SYN:ALT.D', name: 'Altcoin dominance (all but Bitcoin)', asset: 'index', words: 'ALT DOMINANCE ALTD ALTCOIN DOMINANCE ALTS' },
   { id: 'USDT.D', symbol: 'SYN:USDT.D', name: 'USDT dominance', asset: 'index', words: 'USDT DOMINANCE USDTD TETHER DOMINANCE STABLECOIN' },
   { id: 'USDC.D', symbol: 'SYN:USDC.D', name: 'USDC dominance', asset: 'index', words: 'USDC DOMINANCE USDCD USD DOMINANCE STABLECOIN' },
 ];
@@ -330,6 +332,8 @@ const bybitCoin = new Map<string, Coin>();
 export const coinOfBybitSymbol = (symbol: string): Coin | null => bybitCoin.get(symbol) ?? null;
 /** every USDT perpetual Bybit lists right now */
 const bybitLinear = new Set<string>();
+/** Bybit contracts on stocks, ETFs, commodities and currencies — never a crypto coin's, even with the same name */
+const bybitNonCrypto = new Set<string>();
 /** whether Bybit's list of contracts has loaded yet */
 export const bybitListLoaded = () => bybitLinear.size > 0;
 /**
@@ -342,7 +346,7 @@ export function bybitSymbolFor(coin: Coin): string | null {
   if (m.src !== 'binance' || m.asset !== 'crypto') return null;
   const unit = coin.match(UNIT_RE);
   const tries = unit ? [`${coin}USDT`, `${unit[2]}${unit[1] === '1M' ? '1000000' : unit[1]}USDT`, `${unit[1] === '1M' ? '1000000' : unit[1]}${unit[2]}USDT`] : [`${coin}USDT`];
-  return tries.find((t) => bybitLinear.has(t)) ?? null;
+  return tries.find((t) => bybitLinear.has(t) && !bybitNonCrypto.has(t)) ?? null;
 }
 
 function saveMyCoins(list: Coin[]) {
@@ -372,7 +376,7 @@ export function isCoin(s: string): boolean {
 /** Load all Binance USDT perps (and OKX contract sizes for liquidation math). */
 export async function loadUniverse() {
   try {
-    const res = await fetch('https://fapi.binance.com/fapi/v1/exchangeInfo');
+    const res = await binanceFetch('https://fapi.binance.com/fapi/v1/exchangeInfo');
     const j = await res.json();
     for (const s of j.symbols ?? []) {
       if (s.quoteAsset !== 'USDT' || s.status !== 'TRADING') continue;
@@ -404,14 +408,17 @@ export async function loadUniverse() {
       bybitLinear.add(s.symbol);
       const type: string = s.symbolType ?? '';
       if (type === 'stock' || type === 'ETF' || type === 'commodity' || type === 'forex') {
+        bybitNonCrypto.add(s.symbol);
         // a stock Binance also lists keeps Binance's feed; Bybit just gives it its full name
         const plain = base.replace(/STOCK$/, '');
         const known = universe.get(base) ?? universe.get(plain);
-        if (known) {
-          if (known.asset !== 'crypto' && known.name === known.coin && s.fullName) known.name = s.fullName;
+        if (known && known.asset !== 'crypto') {
+          if (known.name === known.coin && s.fullName) known.name = s.fullName;
           continue;
         }
-        const id = universe.has(plain) || !plain ? base : plain;
+        // a crypto coin already has the plain ticker (C, CVX, FORM, ON): the stock gets its own name
+        const id = plain && !universe.has(plain) ? plain : !universe.has(base) ? base : `${plain}STOCK`;
+        if (universe.has(id)) continue;
         universe.set(id, { ...synth(id, s.priceScale != null ? +s.priceScale : null, 'bybit'), binance: s.symbol, bybit: s.symbol, asset: type === 'commodity' ? 'commodity' : type === 'forex' ? 'forex' : 'stock', name: type === 'forex' ? FX_NAMES[id] ?? s.fullName ?? base : s.fullName || base });
         bybitOnly.add(s.symbol);
         bybitCoin.set(s.symbol, id);

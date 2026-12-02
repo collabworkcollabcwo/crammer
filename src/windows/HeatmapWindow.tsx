@@ -360,7 +360,7 @@ function MarketMap({ w, h, view, tf, emaTf, emaMode, setHover, onFocus, limit, a
   // the 200 EMA of a timeframe is loaded, and rolled forward at each candle close, while its view is open
   useEffect(() => (isEma ? watchEma(emaTf) : undefined), [isEma, emaTf]);
   // volumes are kept fresh while a view that shows them (size or tooltip) is open
-  useEffect(() => (['volume', 'mcap', 'gainers', 'losers'].includes(view) ? keepVolumesFresh(tf) : undefined), [view, tf]);
+  useEffect(() => (view === 'volume' || view === 'mcap' ? keepVolumesFresh(tf) : view === 'gainers' || view === 'losers' ? keepVolumesFresh(tf, 5 * 60_000) : undefined), [view, tf]);
 
   const rects = useMemo(() => {
     let coins: Coin[];

@@ -7,7 +7,7 @@
  *    the stablecoin market-cap history comes from CoinGecko (DefiLlama's API can't be read from a browser).
  *  - Currencies with no live market (CAD, CHF, AUD…): the ECB's daily reference rates (1D / 1W charts).
  */
-import { fetchKlines, registerSynthetic, streamKlines, type Candle } from './binance';
+import { fetchKlines, registerSynthetic, type Candle } from './binance';
 import { market, type Ticker } from './market';
 import { mcapStore } from './mcap';
 import { coinsStore, INTERVAL_MS, meta, type Coin, type Interval } from './symbols';
@@ -115,8 +115,22 @@ const DXY_W = { EUR: -0.576, JPY: 0.136, GBP: -0.119, CAD: 0.091, SEK: 0.042, CH
 const dxy = (eurusd: number, usdjpy: number, gbpusd: number, usdcad: number, usdsek: number, usdchf: number) =>
   50.14348112 * eurusd ** DXY_W.EUR * usdjpy ** DXY_W.JPY * gbpusd ** DXY_W.GBP * usdcad ** DXY_W.CAD * usdsek ** DXY_W.SEK * usdchf ** DXY_W.CHF;
 
-/** the live FX perps DXY is built on (Bybit) */
+/** the live FX perps DXY is built on (Bybit) — their INDEX price: the real FX rate. Their trading price is
+ *  quoted in USDT, which sits a little off $1 and put DXY ~0.2% too low. */
 const FX_LIVE = { EUR: 'EURUSDUSDT', JPY: 'USDJPYUSDT', GBP: 'GBPUSDUSDT' };
+const BYBIT_IV: Partial<Record<Interval, string>> = { '1m': '1', '5m': '5', '15m': '15', '1h': '60', '2h': '120', '4h': '240' };
+
+/** Bybit index-price candles (the underlying FX rate, not the USDT-quoted perp) */
+async function fetchIndexKlines(symbol: string, interval: Interval, limit: number, endTime?: number): Promise<Candle[]> {
+  const iv = BYBIT_IV[interval];
+  if (!iv) throw new Error(`${interval} candles aren’t available for DXY — pick 1m or higher`);
+  const q = new URLSearchParams({ category: 'linear', symbol, interval: iv, limit: String(Math.min(1000, limit)) });
+  if (endTime) q.set('end', String(endTime));
+  const j = await (await fetch(`https://api.bybit.com/v5/market/index-price-kline?${q}`)).json();
+  const rows: string[][] = j.result?.list ?? [];
+  const step = INTERVAL_MS[interval];
+  return rows.reverse().map((r) => ({ time: +r[0], open: +r[1], high: +r[2], low: +r[3], close: +r[4], volume: 0, quoteVolume: 0, takerBuyQuote: 0, trades: 0, closed: +r[0] + step <= Date.now() }));
+}
 
 async function dxyFetch(interval: Interval, limit: number, endTime?: number): Promise<Candle[]> {
   const [cad, sek, chf] = await Promise.all([ecbSeries('CAD'), ecbSeries('SEK'), ecbSeries('CHF')]);
@@ -136,7 +150,7 @@ async function dxyFetch(interval: Interval, limit: number, endTime?: number): Pr
     return out;
   }
   // intraday: the live FX candles, with CAD / SEK / CHF at their daily rate
-  const [e, j, g] = await Promise.all([fetchKlines(FX_LIVE.EUR, interval, limit, endTime), fetchKlines(FX_LIVE.JPY, interval, limit, endTime), fetchKlines(FX_LIVE.GBP, interval, limit, endTime)]);
+  const [e, j, g] = await Promise.all([fetchIndexKlines(FX_LIVE.EUR, interval, limit, endTime), fetchIndexKlines(FX_LIVE.JPY, interval, limit, endTime), fetchIndexKlines(FX_LIVE.GBP, interval, limit, endTime)]);
   const jm = new Map(j.map((c) => [c.time, c]));
   const gm = new Map(g.map((c) => [c.time, c]));
   const out: Candle[] = [];
@@ -166,10 +180,11 @@ function dxyCandle(e: Candle, j: Candle, g: Candle, cad: number, sek: number, ch
 
 let fxDaily: { cad: number; sek: number; chf: number } | null = null;
 function liveDxy(): number | null {
-  const t = market.get().tickers;
-  const e = t.EURUSD?.last;
-  const j = t.USDJPY?.last;
-  const g = t.GBPUSD?.last;
+  // the perps' index price (the real FX rate), their USDT-quoted price only as a fallback
+  const { funding: f, tickers: t } = market.get();
+  const e = f.EURUSD?.index || t.EURUSD?.last;
+  const j = f.USDJPY?.index || t.USDJPY?.last;
+  const g = f.GBPUSD?.index || t.GBPUSD?.last;
   if (!e || !j || !g || !fxDaily) return null;
   return dxy(e, j, g, fxDaily.cad, fxDaily.sek, fxDaily.chf);
 }
@@ -186,18 +201,15 @@ function dxyStream(interval: Interval, onCandle: (c: Candle) => void): () => voi
     }, 1000);
     return () => clearInterval(timer);
   }
-  const last: Partial<Record<'e' | 'j' | 'g', Candle>> = {};
-  const emit = () => {
-    const { e, j, g } = last;
-    if (!e || !j || !g || e.time !== j.time || e.time !== g.time || !fxDaily) return;
-    onCandle(dxyCandle(e, j, g, fxDaily.cad, fxDaily.sek, fxDaily.chf));
-  };
-  const stops = [
-    streamKlines(FX_LIVE.EUR, interval, (c) => ((last.e = c), emit())),
-    streamKlines(FX_LIVE.JPY, interval, (c) => ((last.j = c), emit())),
-    streamKlines(FX_LIVE.GBP, interval, (c) => ((last.g = c), emit())),
-  ];
-  return () => stops.forEach((s) => s());
+  // intraday: the forming candle follows the live value (the index prices have no candle stream)
+  const step = INTERVAL_MS[interval];
+  const timer = setInterval(() => {
+    const now = liveDxy();
+    if (!now) return;
+    const time = Math.floor(Date.now() / step) * step;
+    onCandle({ time, open: now, high: now, low: now, close: now, volume: 0, quoteVolume: 0, takerBuyQuote: 0, trades: 0, closed: false, merge: true });
+  }, 1000);
+  return () => clearInterval(timer);
 }
 
 /* ---------------- dominance: BTC, alts, USDT, USDC ---------------- */
@@ -217,6 +229,7 @@ interface Ref {
   basketAtRef: number; // Σ supply × price of the basket when `total` was read
   basket: { coin: Coin; supply: number }[];
   stable: Record<string, number>; // stablecoin market caps now
+  stableTotal: number; // USDT + USDC market cap now (the bulk of all stablecoins)
 }
 let ref: Ref | null = null;
 
@@ -248,7 +261,8 @@ async function refreshRef() {
       .slice(0, BASKET);
     const now = basketNow(basket, (c) => tickers[c]?.last);
     if (!g.market_cap_usd || !now || !basket.some((b) => b.coin === 'BTC')) return;
-    ref = { total: g.market_cap_usd, basketAtRef: now, basket, stable: Object.fromEntries(stables.map((d, i) => [d.id, st[i]?.quotes?.USD?.market_cap ?? 0])) };
+    const stable = Object.fromEntries(stables.map((d, i) => [d.id, st[i]?.quotes?.USD?.market_cap ?? 0])) as Record<string, number>;
+    ref = { total: g.market_cap_usd, basketAtRef: now, basket, stable, stableTotal: Object.values(stable).reduce((a, b) => a + b, 0) };
   } catch {
     /* next refresh */
   }
@@ -270,13 +284,16 @@ function stableHistory(cg: string): Promise<Series | null> {
   return p;
 }
 
-/** whole market cap for a basket value (the basket moves the CoinPaprika total) */
-const totalOf = (r: Ref, basket: number) => (r.total * basket) / r.basketAtRef;
+/**
+ * Whole market cap for a basket value: the basket moves the crypto part of CoinPaprika's total; the
+ * stablecoins (≈ $1 each) don't move with prices, so they're added at their own value at that time.
+ */
+const totalOf = (r: Ref, basket: number, stables = r.stableTotal) => ((r.total - r.stableTotal) * basket) / r.basketAtRef + stables;
 const btcSupply = (r: Ref) => r.basket.find((b) => b.coin === 'BTC')!.supply;
 
 /** dominance in % */
-function domValue(r: Ref, kind: DomKind, basket: number, btcPrice: number, stable: number): number {
-  const total = totalOf(r, basket);
+function domValue(r: Ref, kind: DomKind, basket: number, btcPrice: number, stable: number, stablesAll = r.stableTotal): number {
+  const total = totalOf(r, basket, stablesAll);
   if (kind === 'stable') return (stable / total) * 100;
   const btc = ((btcSupply(r) * btcPrice) / total) * 100;
   return kind === 'btc' ? btc : 100 - btc;
@@ -301,7 +318,15 @@ async function waitRef(): Promise<Ref> {
 
 async function domFetch(d: (typeof DOMS)[number], interval: Interval, limit: number, endTime?: number): Promise<Candle[]> {
   const r = await waitRef();
-  const [hist, ...ks] = await Promise.all([d.cg ? stableHistory(d.cg) : Promise.resolve(null), ...r.basket.map((b) => fetchKlines(meta(b.coin).binance, interval, Math.min(limit, 1500), endTime).catch(() => [] as Candle[]))]);
+  // every stablecoin's history (they're part of every dominance's total), and the basket's candles
+  const stableDoms = DOMS.filter((x) => x.cg);
+  const [hists, ks] = await Promise.all([
+    Promise.all(stableDoms.map((x) => stableHistory(x.cg!))),
+    Promise.all(r.basket.map((b) => fetchKlines(meta(b.coin).binance, interval, Math.min(limit, 1500), endTime).catch(() => [] as Candle[]))),
+  ]);
+  const hist = d.cg ? hists[stableDoms.findIndex((x) => x.id === d.id)] : null;
+  /** USDT + USDC market cap at a time (today's where there's no history) */
+  const stablesAt = (t: number) => stableDoms.reduce((sum, x, i) => sum + (hists[i] && t < Date.now() - DAY ? at(hists[i]!, t) : r.stable[x.id] ?? 0), 0);
   const maps = ks.map((k) => new Map(k.map((c) => [c.time, c])));
   const first = ks.map((k) => k[0]);
   const bi = r.basket.findIndex((b) => b.coin === 'BTC');
@@ -320,11 +345,12 @@ async function domFetch(d: (typeof DOMS)[number], interval: Interval, limit: num
     });
     const btc = maps[bi].get(t)!;
     const st = d.kind === 'stable' ? (hist && t < Date.now() - DAY ? at(hist, t) : r.stable[d.id] ?? 0) : 0;
-    const o = domValue(r, d.kind, sum.o, btc.open, st);
-    const c = domValue(r, d.kind, sum.c, btc.close, st);
+    const all = stablesAt(t);
+    const o = domValue(r, d.kind, sum.o, btc.open, st, all);
+    const c = domValue(r, d.kind, sum.c, btc.close, st, all);
     // the extremes: the whole market at its low (stables / BTC share highest) and at its high
-    const a1 = domValue(r, d.kind, sum.l, btc.high, st);
-    const a2 = domValue(r, d.kind, sum.h, btc.low, st);
+    const a1 = domValue(r, d.kind, sum.l, btc.high, st, all);
+    const a2 = domValue(r, d.kind, sum.h, btc.low, st, all);
     out.push({ time: t, open: o, close: c, high: Math.max(o, c, Math.min(Math.max(a1, a2), Math.max(o, c) * 1.02)), low: Math.min(o, c, Math.max(Math.min(a1, a2), Math.min(o, c) * 0.98)), volume: 0, quoteVolume: 0, takerBuyQuote: 0, trades: 0, closed: t + INTERVAL_MS[interval] <= Date.now() });
   }
   return out;
@@ -346,16 +372,33 @@ function domStream(d: (typeof DOMS)[number], interval: Interval, onCandle: (c: C
 
 /* ---------------- prices in the ticker store ---------------- */
 
+/** each calculated market's highs / lows per minute over the last 24h (so the 24h range rolls off) */
+const ranges = new Map<Coin, { t: number; hi: number; lo: number }[]>();
+function note(coin: Coin, t: number, hi: number, lo: number) {
+  const list = ranges.get(coin) ?? [];
+  const m = Math.floor(t / 60_000) * 60_000;
+  const lastB = list[list.length - 1];
+  if (lastB && lastB.t === m) {
+    lastB.hi = Math.max(lastB.hi, hi);
+    lastB.lo = Math.min(lastB.lo, lo);
+  } else list.push({ t: m, hi, lo });
+  list.sort((a, b) => a.t - b.t);
+  while (list.length && list[0].t < Date.now() - DAY) list.shift();
+  ranges.set(coin, list);
+}
+
 function tick(coin: Coin, last: number | null, open: number | null) {
   if (last == null) return;
+  note(coin, Date.now(), last, last);
+  const list = ranges.get(coin)!;
   market.set((s) => {
     const prev = s.tickers[coin];
     const o = open ?? prev?.open24 ?? last;
     const t: Ticker = {
       last,
       open24: o,
-      high24: Math.max(prev?.high24 ?? last, last, o),
-      low24: Math.min(prev?.low24 ?? last, last, o),
+      high24: Math.max(o, ...list.map((b) => b.hi)),
+      low24: Math.min(o, ...list.map((b) => b.lo)),
       chgPct: o ? (last / o - 1) * 100 : 0,
       quoteVol24: 0,
       tick: prev ? (last > prev.last ? 1 : last < prev.last ? -1 : prev.tick) : 0,
@@ -363,6 +406,25 @@ function tick(coin: Coin, last: number | null, open: number | null) {
     };
     return { tickers: { ...s.tickers, [coin]: t } };
   });
+}
+
+/** DXY 24 hours ago (its 24h change is against this, not against an ECB fix that can be days old), and its
+ *  hourly ranges over the last day — from the index-price candles */
+async function loadDxyDay(): Promise<number | null> {
+  if (!fxDaily) return null;
+  const [e, j, g] = await Promise.all([fetchIndexKlines(FX_LIVE.EUR, '1h', 26), fetchIndexKlines(FX_LIVE.JPY, '1h', 26), fetchIndexKlines(FX_LIVE.GBP, '1h', 26)]);
+  const jm = new Map(j.map((c) => [c.time, c]));
+  const gm = new Map(g.map((c) => [c.time, c]));
+  const fx = fxDaily;
+  const hours = e.flatMap((ec) => {
+    const jc = jm.get(ec.time);
+    const gc = gm.get(ec.time);
+    return jc && gc ? [dxyCandle(ec, jc, gc, fx.cad, fx.sek, fx.chf)] : [];
+  });
+  const since = Date.now() - DAY;
+  for (const h of hours) if (h.time + 3_600_000 > since) note('DXY', h.time, h.high, h.low);
+  const atStart = hours.find((h) => h.time <= since && h.time + 3_600_000 > since);
+  return atStart ? atStart.open + ((atStart.close - atStart.open) * (since - atStart.time)) / 3_600_000 : null;
 }
 
 let started = false;
@@ -379,11 +441,8 @@ export function startSynthetic() {
     try {
       const [cad, sek, chf] = await Promise.all([ecbSeries('CAD'), ecbSeries('SEK'), ecbSeries('CHF')]);
       fxDaily = { cad: cad.v[cad.v.length - 1], sek: sek.v[sek.v.length - 1], chf: chf.v[chf.v.length - 1] };
-      // DXY's 24h change: against yesterday's close from the ECB rates
-      const [eur, jpy, gbp] = await Promise.all([ecbSeries('EUR'), ecbSeries('JPY'), ecbSeries('GBP')]);
-      const n = eur.t.length - 1;
-      const yday = dxy(1 / eur.v[n], jpy.v[n], 1 / gbp.v[n], cad.v[n], sek.v[n], chf.v[n]);
-      dxyOpen = yday;
+      // DXY's 24h change: against DXY 24 hours ago
+      dxyOpen = (await loadDxyDay().catch(() => null)) ?? dxyOpen;
       for (const c of ECB_CURRENCIES) {
         const s = await ecbSeries(c.cur);
         const k = s.v.length - 1;
@@ -397,6 +456,8 @@ export function startSynthetic() {
   let dxyOpen: number | null = null;
   loadDaily();
   setInterval(loadDaily, 3 * 3_600_000);
+  // the 24h-ago reference moves along: refresh it every 10 minutes
+  setInterval(() => loadDxyDay().then((v) => v != null && (dxyOpen = v)).catch(() => {}), 10 * 60_000);
 
   // dominance: CoinPaprika's totals every 5 minutes, moved live in between
   const loadRef = async () => {

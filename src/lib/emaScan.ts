@@ -9,6 +9,7 @@
  * Every pass (15s) each coin's last few candles are fetched: closed ones roll the EMA forward, and the
  * forming one gives the live volume, compared with the coin's average candle (RVOL) to spot spikes.
  */
+import { binanceFetch } from './binanceGate';
 import { market } from './market';
 import { NOT_MOVERS } from './movers';
 import { createStore, useStore } from './store';
@@ -58,7 +59,7 @@ interface K1 {
   q: number; // $ volume
 }
 async function klines(symbol: string, tf: EmaTf, limit: number): Promise<K1[]> {
-  const res = await fetch(`https://fapi.binance.com/fapi/v1/klines?symbol=${symbol}&interval=${tf}&limit=${limit}`);
+  const res = await binanceFetch(`https://fapi.binance.com/fapi/v1/klines?symbol=${symbol}&interval=${tf}&limit=${limit}`, undefined, true);
   if (!res.ok) throw new Error(String(res.status));
   return ((await res.json()) as (string | number)[][]).map((r) => ({ open: +r[0], close: +r[6], px: +r[4], q: +r[7] }));
 }

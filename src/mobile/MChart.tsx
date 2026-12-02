@@ -1,10 +1,11 @@
 import { CandlestickSeries, ColorType, createChart, CrosshairMode, HistogramSeries, LineSeries, LineStyle, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts';
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { BINANCE_SPOT_WS, BINANCE_WS, fetchKlines, fetchPairKlines, ratioCandle, sourceLabel, streamKlines, tradeTo1s, uses1sTrades, wsKlineToCandle, type Candle } from '../lib/binance';
+import { BINANCE_SPOT_WS, BINANCE_WS, fetchKlines, fetchPairKlines, pairCross, ratioCandle, sourceLabel, streamKlines, tradeTo1s, uses1sTrades, wsKlineToCandle, type Candle } from '../lib/binance';
 import { fmtPct, fmtPrice, fmtTime, fmtUsd } from '../lib/format';
 import { computeIndicator, DEFAULT_INDICATORS, IND_DEFS, indLabel, knownSpecs, makeSpec, searchIndicators, type IndSpec, type IndType } from '../lib/indicators';
 import { market, setOiExtra, useTicker, watchLive } from '../lib/market';
 import { marketCap, useSupply } from '../lib/mcap';
+import { binanceWait, loadingText, loadProblem } from '../lib/binanceGate';
 import { useStore } from '../lib/store';
 import { INTERVAL_LABEL, INTERVALS, isSpotInterval, meta, pairParts, useMyCoins, type Coin, type Interval, isBybitSymbol, pairScale } from '../lib/symbols';
 import { alpha, BG, BORDER, DOWN, GRID, MONO, MUTED, toChartTime, UP } from '../lib/theme';
@@ -61,6 +62,16 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
   const [legend, setLegend] = useState<Legend | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  /** bumped to load again after a problem that waiting can fix */
+  const [retry, setRetry] = useState(0);
+  // while Binance has asked to pause, the loading text counts down
+  const waitUntil = useStore(binanceWait, (st) => st.until);
+  const [waitNow, setWaitNow] = useState(Date.now());
+  useEffect(() => {
+    if (waitUntil <= Date.now()) return;
+    const t = setInterval(() => setWaitNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [waitUntil]);
   const [source, setSource] = useState('Binance Perp');
   const [searching, setSearching] = useState(false);
   const [indOpen, setIndOpen] = useState(false);
@@ -261,6 +272,7 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
     chart.applyOptions({ timeScale: { secondsVisible: interval === '1s' } });
     let cancelled = false;
     let stopWs: (() => void) | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let loadingOlder = false;
     let exhausted = false;
     setLoading(true);
@@ -344,11 +356,12 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
         const sym = m.binance.toLowerCase();
         if (pair) {
           // two live candle streams → one ratio candle
-          setSource(isBybitSymbol(symA) || isBybitSymbol(symB) ? 'ratio of perps' : 'ratio of Binance perps');
+          const cross = pairCross(symA, symB);
+          setSource(cross ? `Binance ${cross}` : isBybitSymbol(symA) || isBybitSymbol(symB) ? 'ratio of perps' : 'ratio of Binance perps');
           let a = lastA;
           let b = lastB;
           const join = () => {
-            if (!cancelled && a && b && a.time === b.time) applyCandle(ratioCandle(a, b, scale));
+            if (!cancelled && a && b && a.time === b.time) applyCandle({ ...ratioCandle(a, b, scale), merge: true });
           };
           const stopA = streamKlines(symA, interval, (c) => {
             a = c;
@@ -391,7 +404,13 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
           });
         }
       })
-      .catch((e) => !cancelled && setError(/aren’t available/.test(String(e?.message)) ? String(e.message) : `Couldn't load ${coin} — check your connection`));
+      .catch((e) => {
+        if (cancelled) return;
+        // plain words, and a fresh try on its own when waiting can help (busy exchange, connection blip)
+        const p = loadProblem(e, coin);
+        setError(p.text);
+        if (p.retry) retryTimer = setTimeout(() => !cancelled && setRetry((n) => n + 1), 15_000);
+      });
 
     // scroll-back: load older candles when the user reaches the left edge
     const onRange = (r: { from: number; to: number } | null) => {
@@ -431,6 +450,7 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
 
     return () => {
       cancelled = true;
+      clearTimeout(retryTimer);
       stopWs?.();
       // when the window closes the chart is already gone by now
       if (chartRef.current) chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
@@ -438,7 +458,7 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
       lastLegend.current = null;
       setLegend(null);
     };
-  }, [coin, interval]);
+  }, [coin, interval, retry]);
 
   const fit = () => {
     seriesRef.current?.candles.priceScale().applyOptions({ autoScale: true });
@@ -574,7 +594,7 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
             )}
           </div>
         )}
-        {loading && !error && <div className="m-chart-cover">Loading {coin}…</div>}
+        {loading && !error && <div className="m-chart-cover">{loadingText(coin, waitNow)}</div>}
         {error && <div className="m-chart-cover err">{error}</div>}
       </div>
 

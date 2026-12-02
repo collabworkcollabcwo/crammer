@@ -7,6 +7,7 @@
  * refreshed from klines once a minute while a volume view is open.
  * Loading starts with the app (ensureChanges), so switching a map to 5m / 1H / 4H is instant.
  */
+import { binanceFetch } from './binanceGate';
 import { market, type Ticker } from './market';
 import { MOVER_MIN_VOL, NOT_MOVERS } from './movers';
 import { createStore, useStore } from './store';
@@ -92,7 +93,7 @@ export function volumeOver(coin: Coin, tf: ChangeTf, ticker: Ticker | undefined)
 }
 
 async function fetchBars(symbol: string, kind: BarKind): Promise<Bars> {
-  const res = await fetch(`https://fapi.binance.com/fapi/v1/klines?symbol=${symbol}&interval=${kind}&limit=${BAR_LIMIT[kind]}`);
+  const res = await binanceFetch(`https://fapi.binance.com/fapi/v1/klines?symbol=${symbol}&interval=${kind}&limit=${BAR_LIMIT[kind]}`, undefined, true);
   if (!res.ok) throw new Error(String(res.status));
   const rows = (await res.json()) as (string | number)[][];
   return { t: rows.map((r) => +r[0]), o: rows.map((r) => +r[1]), q: rows.map((r) => +r[7]), b: rows.map((r) => +r[10]) };
@@ -198,13 +199,14 @@ async function refreshVolumes(kind: BarKind) {
   refreshing = false;
 }
 
-/** Keep a window's volumes fresh (now, then once a minute) while a view that shows them is open. Returns a stop function. */
-export function keepVolumesFresh(tf: ChangeTf): () => void {
+/** Keep a window's volumes fresh (now, then every `everyMs`) while a view that shows them is open. Returns a stop function. */
+export function keepVolumesFresh(tf: ChangeTf, everyMs = 60_000): () => void {
   if (tf === '24h') return () => {};
   ensureChanges();
   const kind = VOL_SRC[tf][0];
-  // right away (the bars from the first load can be old), then once a minute
+  // right away (the bars from the first load can be old), then every `everyMs` (one request per coin each
+  // time — views that only show volume in a tooltip use a slower pace, to stay well inside Binance's limits)
   refreshVolumes(kind);
-  const timer = setInterval(() => refreshVolumes(kind), 60_000);
+  const timer = setInterval(() => refreshVolumes(kind), everyMs);
   return () => clearInterval(timer);
 }

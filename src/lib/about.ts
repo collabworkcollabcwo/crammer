@@ -14,12 +14,18 @@ export interface About {
   text: string;
   image?: string;
   url: string;
-  source: 'Wikipedia' | 'CoinGecko' | 'CoinPaprika';
+  source: 'Wikipedia' | 'CoinGecko' | 'CoinPaprika' | 'Crammer';
   /** extra facts, e.g. categories, website */
   facts?: { k: string; v: string; href?: string }[];
 }
 
-const LS = 'term.about.v1';
+// v2: v1 could hold a wrong article for currencies and ticker-only stocks (USDCAD → Dollar Tree)
+const LS = 'term.about.v2';
+try {
+  localStorage.removeItem('term.about.v1');
+} catch {
+  /* private mode */
+}
 const TTL = 7 * 86_400_000;
 type Cache = Record<string, { t: number; a: About | null }>;
 const load = (): Cache => {
@@ -72,10 +78,33 @@ async function lookup(coin: Coin): Promise<About | null> {
     const a = (await wikiPage(name, /crypto|blockchain|token/i)) ?? (await wiki(`${name} cryptocurrency`, /crypto|blockchain|token/i));
     return a && named.test(a.title) ? a : null;
   }
+  // calculated markets: what they are, in plain words (a search would find something else)
+  if (coin === 'DXY') return wikiPage('U.S. Dollar Index', /index|dollar/i);
+  if (/\.D$/.test(coin)) {
+    const what = coin === 'BTC.D' ? 'Bitcoin' : coin === 'ALT.D' ? 'every coin except Bitcoin (Ethereum and stablecoins included)' : coin === 'USDT.D' ? 'Tether (USDT)' : 'USD Coin (USDC)';
+    return {
+      title: m.name,
+      short: 'Market share',
+      text: `The share of the whole crypto market's value held by ${what}: its market cap divided by the total crypto market cap (CoinPaprika), moved live with Binance prices between updates.`,
+      url: 'https://coinpaprika.com/market-overview/',
+      source: 'Crammer',
+    };
+  }
+  // a currency pair: the article about the currency itself (Canadian dollar, Turkish lira…), never a company search
+  if (m.asset === 'forex') {
+    const parts = m.name.replace(/\s*\(.*?\)\s*/g, ' ').split('/').map((x) => x.trim());
+    const other = parts.find((x) => x && !/^(US dollar|Tether|USDT)/i.test(x)) ?? parts[1];
+    return other ? wikiPage(other, /currency|money|monetary/i) : null;
+  }
   const name = m.name.replace(/\s+(index|Derivatives)$/i, '').replace(/\s*\(.*?\)\s*/g, ' ').trim();
   if (m.asset === 'index') return wiki(`${name} stock market index`, /index/i);
   if (m.asset === 'commodity') return wiki(name, /./);
-  return wiki(/ETF|fund|trust/i.test(name) ? name : `${name} company`, /compan|corporat|conglomerate|manufactur|fund|ETF|trust|bank|holding|group|airline|retailer|maker|provider|developer|firm/i);
+  // a stock known only by its ticker can't be matched safely (NOK → a Thai airline): no summary rather than a wrong one
+  if (name.toUpperCase() === plainName(coin).toUpperCase()) return null;
+  const a = await wiki(/ETF|fund|trust/i.test(name) ? name : `${name} company`, /compan|corporat|conglomerate|manufactur|fund|ETF|trust|bank|holding|group|airline|retailer|maker|provider|developer|firm/i);
+  // the article must be about this company: its title shares the company's first proper word
+  const key = name.split(/\s+/).find((w) => w.replace(/[^a-z0-9]/gi, '').length >= 3)?.replace(/[^a-z0-9]/gi, '');
+  return a && key && new RegExp(key, 'i').test(a.title) ? a : null;
 }
 
 /** One Wikipedia article by title, if it is about the right kind of thing. */

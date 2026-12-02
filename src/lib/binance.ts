@@ -1,6 +1,8 @@
 import { isBybitSymbol, isHlSymbol, isSpotInterval, isSpotSymbol, type Interval } from './symbols';
 import { reconnectingWs } from './ws';
 
+import { binanceFetch } from './binanceGate';
+
 const REST = 'https://fapi.binance.com';
 const SPOT_REST = 'https://api.binance.com';
 /** Binance moved USDⓈ-M market streams to /market — the old /stream path connects but stays silent. */
@@ -30,10 +32,21 @@ export const onPriceSource = (f: () => void) => {
 };
 /** perps that have a spot market of the same name (filled from Binance's spot list) */
 const spotListed = new Set<string>();
-export async function loadSpotListed() {
+/** every spot market Binance trades, any quote (ETHBTC, SOLBTC, BNBETH…) — the real cross for a pair chart */
+const spotCross = new Set<string>();
+let spotListLoad: Promise<void> | null = null;
+export function loadSpotListed(): Promise<void> {
+  spotListLoad ??= loadSpotListedNow();
+  return spotListLoad;
+}
+async function loadSpotListedNow() {
   try {
-    const j = await fetch('https://api.binance.com/api/v3/exchangeInfo?permissions=SPOT').then((r) => r.json());
-    for (const s of j.symbols ?? []) if (s.status === 'TRADING' && s.quoteAsset === 'USDT') spotListed.add(s.symbol);
+    const j = await binanceFetch('https://api.binance.com/api/v3/exchangeInfo?permissions=SPOT').then((r) => r.json());
+    for (const s of j.symbols ?? []) {
+      if (s.status !== 'TRADING') continue;
+      spotCross.add(s.symbol);
+      if (s.quoteAsset === 'USDT') spotListed.add(s.symbol);
+    }
     sourceListeners.forEach((f) => f());
   } catch {
     /* futures prices only */
@@ -94,7 +107,7 @@ async function fetch1sFromTrades(symbol: string, endTime?: number): Promise<Cand
   if (endTime) return []; // no older 1s history for perps
   type Tr = { a: number; p: string; q: string; T: number; m: boolean };
   const get = async (fromId?: number) => {
-    const res = await fetch(`${REST}/fapi/v1/aggTrades?symbol=${symbol}&limit=1000${fromId != null ? `&fromId=${fromId}` : ''}`);
+    const res = await binanceFetch(`${REST}/fapi/v1/aggTrades?symbol=${symbol}&limit=1000${fromId != null ? `&fromId=${fromId}` : ''}`);
     if (!res.ok) throw new Error(`trades ${res.status}`);
     return (await res.json()) as Tr[];
   };
@@ -145,7 +158,7 @@ async function fetchBybitKlines(symbol: string, interval: Interval, limit: numbe
   if (!iv) throw new Error(`${interval} candles aren’t available for this coin — pick 1m or higher`);
   const q = new URLSearchParams({ category: 'linear', symbol, interval: iv, limit: String(Math.min(1000, limit)) });
   if (endTime) q.set('end', String(endTime));
-  const res = await fetch(`https://api.bybit.com/v5/market/kline?${q}`);
+  const res = await fetchRetry(`https://api.bybit.com/v5/market/kline?${q}`);
   if (!res.ok) throw new Error(`klines ${res.status}`);
   const j = await res.json();
   const rows: string[][] = j.result?.list ?? [];
@@ -237,6 +250,16 @@ export function streamKlines(symbol: string, interval: Interval, onCandle: (c: C
   });
 }
 
+/** fetch, waiting and trying again (up to 3 times) when the exchange answers "too many requests" (429 / 418) */
+async function fetchRetry(url: string, init?: RequestInit): Promise<Response> {
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(url, init);
+    if ((res.status !== 429 && res.status !== 418) || attempt >= 3) return res;
+    const wait = Math.min(15, +(res.headers.get('Retry-After') ?? 0) || 2 * (attempt + 1));
+    await new Promise((r) => setTimeout(r, wait * 1000));
+  }
+}
+
 export async function fetchKlines(symbol: string, interval: Interval, limit = 500, endTime?: number): Promise<Candle[]> {
   const syn = synthetic.get(symbol);
   if (syn) return syn.fetch(interval, limit, endTime);
@@ -247,7 +270,7 @@ export async function fetchKlines(symbol: string, interval: Interval, limit = 50
   if (spot && noSpot.has(symbol)) return fetch1sFromTrades(symbol, endTime);
   const q = new URLSearchParams({ symbol, interval, limit: String(spot ? Math.min(limit, 1000) : limit) });
   if (endTime) q.set('endTime', String(endTime));
-  const res = await fetch(spot ? `${SPOT_REST}/api/v3/klines?${q}` : `${REST}/fapi/v1/klines?${q}`);
+  const res = await binanceFetch(spot ? `${SPOT_REST}/api/v3/klines?${q}` : `${REST}/fapi/v1/klines?${q}`);
   if (spot && res.status === 400) {
     // no spot market for this coin → fall back to perp trades
     noSpot.add(symbol);
@@ -276,7 +299,7 @@ const OLDER_HISTORY: Record<string, string> = { XAUUSDT: 'PAXGUSDT' };
 async function fetchSpotKlines(symbol: string, interval: Interval, limit: number, endTime?: number): Promise<Candle[]> {
   const q = new URLSearchParams({ symbol, interval, limit: String(Math.min(limit, 1000)) });
   if (endTime) q.set('endTime', String(endTime));
-  const res = await fetch(`${SPOT_REST}/api/v3/klines?${q}`);
+  const res = await binanceFetch(`${SPOT_REST}/api/v3/klines?${q}`);
   if (!res.ok) throw new Error(`klines ${res.status}`);
   const now = Date.now();
   return ((await res.json()) as unknown[][]).map((r) => rowToCandle(r, (r[6] as number) < now));
@@ -301,13 +324,33 @@ export function ratioCandle(a: Candle, b: Candle, scale = 1): Candle {
   };
 }
 
+/** Binance's own market for a pair (ETHUSDT + BTCUSDT → ETHBTC), or null when it doesn't trade one */
+export function pairCross(symA: string, symB: string): string | null {
+  const ba = symA.replace(/USDT$/, '');
+  const bb = symB.replace(/USDT$/, '');
+  return /^[A-Z]+$/.test(ba) && /^[A-Z]+$/.test(bb) && spotCross.has(ba + bb) ? ba + bb : null;
+}
+
 export async function fetchPairKlines(symA: string, symB: string, interval: Interval, limit = 500, endTime?: number, scale = 1) {
-  const [A, B] = await Promise.all([fetchKlines(symA, interval, limit, endTime), fetchKlines(symB, interval, limit, endTime)]);
+  // where Binance trades the pair itself (ETHBTC, SOLBTC…) its real candles are used: a ratio of two
+  // candles knows the open and close but not the true high / low (wicks come out ~30% too short)
+  // Binance's list of markets first (a few seconds at most), or a pair chart opened right at start-up misses its cross
+  await Promise.race([loadSpotListed(), new Promise((r) => setTimeout(r, 4000))]);
+  const cross = pairCross(symA, symB);
+  const [A, B, X] = await Promise.all([
+    fetchKlines(symA, interval, limit, endTime),
+    fetchKlines(symB, interval, limit, endTime),
+    cross ? fetchSpotKlines(cross, interval, limit, endTime).catch(() => null) : Promise.resolve(null),
+  ]);
   const byTime = new Map(B.map((c) => [c.time, c]));
+  const crossAt = new Map((X ?? []).map((c) => [c.time, c]));
   const candles: Candle[] = [];
   for (const a of A) {
     const b = byTime.get(a.time);
-    if (b) candles.push(ratioCandle(a, b, scale));
+    if (!b) continue;
+    const x = crossAt.get(a.time);
+    // the cross's own prices; the volume stays the first coin's (in USD), like every other chart
+    candles.push(x ? { ...a, open: x.open * scale, high: x.high * scale, low: x.low * scale, close: x.close * scale, closed: a.closed && b.closed } : ratioCandle(a, b, scale));
   }
   return { candles, lastA: A[A.length - 1] as Candle | undefined, lastB: B[B.length - 1] as Candle | undefined };
 }
@@ -330,13 +373,13 @@ export function wsKlineToCandle(k: any): Candle {
 }
 
 export async function fetchOpenInterest(symbol: string): Promise<number> {
-  const res = await fetch(`${REST}/fapi/v1/openInterest?symbol=${symbol}`);
+  const res = await binanceFetch(`${REST}/fapi/v1/openInterest?symbol=${symbol}`);
   const j = await res.json();
   return +j.openInterest;
 }
 
 export async function fetch24h(symbol: string) {
-  const res = await fetch(`${REST}/fapi/v1/ticker/24hr?symbol=${symbol}`);
+  const res = await binanceFetch(`${REST}/fapi/v1/ticker/24hr?symbol=${symbol}`);
   const j = await res.json();
   return {
     last: +j.lastPrice,

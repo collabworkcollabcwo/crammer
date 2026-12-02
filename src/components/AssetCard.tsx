@@ -121,9 +121,11 @@ function Card({ coin, onBack, pct, tfLabel }: { coin: Coin; onBack: () => void; 
                 )}
               </div>
             ))}
-            <a className="card-more" href={about.url} target="_blank" rel="noreferrer">
-              Read more on {about.source} ↗
-            </a>
+            {about.source !== 'Crammer' && (
+              <a className="card-more" href={about.url} target="_blank" rel="noreferrer">
+                Read more on {about.source} ↗
+              </a>
+            )}
           </>
         )}
         {m.asset !== 'crypto' && (

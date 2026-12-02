@@ -18,6 +18,7 @@
  * read). The totals are then scaled to the whole market with the open interest on OKX, Bitget and
  * Hyperliquid right now.
  */
+import { binanceFetch } from './binanceGate';
 import { bybitListLoaded, bybitSymbolFor, loadOkxContracts, okxBaseFor, unitMult, type Coin } from './symbols';
 
 export type LiqRange = '24H' | '3D' | '7D' | '30D';
@@ -91,7 +92,7 @@ const BIN = 'https://fapi.binance.com';
 const BYBIT = 'https://api.bybit.com';
 
 async function json<T>(url: string): Promise<T> {
-  const r = await fetch(url);
+  const r = await binanceFetch(url); // (passes non-Binance URLs straight through)
   if (!r.ok) throw new Error(`${r.status} ${url}`);
   return r.json() as Promise<T>;
 }

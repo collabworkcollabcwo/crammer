@@ -11,7 +11,7 @@ import {
   type UTCTimestamp,
 } from 'lightweight-charts';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { BINANCE_SPOT_WS, BINANCE_WS, fetchKlines, fetchPairKlines, ratioCandle, sourceLabel, streamKlines, tradeTo1s, uses1sTrades, wsKlineToCandle, type Candle, getPriceSource, onPriceSource } from '../lib/binance';
+import { BINANCE_SPOT_WS, BINANCE_WS, fetchKlines, fetchPairKlines, pairCross, ratioCandle, sourceLabel, streamKlines, tradeTo1s, uses1sTrades, wsKlineToCandle, type Candle, getPriceSource, onPriceSource } from '../lib/binance';
 import { fmtPct, fmtPrice, fmtTime, fmtUsd } from '../lib/format';
 import { DrawingManager } from 'lightweight-charts-drawing';
 import { AboutPanel } from '../components/AboutPanel';
@@ -19,7 +19,8 @@ import { DrawStyleBar, DrawToolbar } from '../components/DrawToolbar';
 import { LiqLinesPrimitive } from '../lib/liqLines';
 import { SessionsPrimitive } from '../lib/sessions';
 import { MarketSessionButton } from '../components/MarketSession';
-import { watchStockQuote } from '../lib/stockQuote';
+import { usListing, watchStockQuote } from '../lib/stockQuote';
+import { binanceWait, loadingText, loadProblem } from '../lib/binanceGate';
 import { useStore } from '../lib/store';
 import { LIQ_LINE_MIN, LIQ_LINES_ALL_MAX, liqOverlay } from '../lib/liqOverlay';
 import { market, useTicker, watchLive } from '../lib/market';
@@ -60,7 +61,21 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
   const basePart = pairParts(coin)?.[0] ?? coin;
   const aboutOpen = !!win.props.about;
   // premarket / after-hours only mean something for US stocks and indexes, on hourly candles or less
-  const sessionAsset = !isPair(coin) && ['stock', 'index'].includes(coinMeta(coin).asset);
+  // New York sessions only for what trades in New York: US indexes, and stocks whose CNBC quote is the same
+  // company (a New York listing in dollars, priced like the chart) — not Hong Kong, Korean or Chinese shares
+  const [usListed, setUsListed] = useState<boolean | null>(null);
+  useEffect(() => {
+    setUsListed(null);
+    const m = coinMeta(coin);
+    if (isPair(coin) || (m.asset !== 'stock' && m.asset !== 'index')) return;
+    if (m.asset === 'index') return void setUsListed(/S&P|Nasdaq|Dow|Russell/i.test(m.name));
+    let live = true;
+    usListing(plainName(coin), () => market.get().tickers[coin]?.last).then((ok) => live && setUsListed(ok));
+    return () => {
+      live = false;
+    };
+  }, [coin]);
+  const sessionAsset = usListed === true;
   const sessionTf = INTERVAL_MS[interval] <= 3_600_000;
   const sessionsOn = !!win.props.sessions && sessionAsset && sessionTf;
   useEffect(() => sessionsRef.current?.setVisible(sessionsOn), [sessionsOn]);
@@ -91,6 +106,16 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
   const setPeriod = (id: string, period: number) => setSpecs(specs.map((x) => (x.id === id ? { ...x, period } : x)));
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  /** bumped to load again after a problem that waiting can fix */
+  const [retry, setRetry] = useState(0);
+  // while Binance has asked to pause, the loading text counts down
+  const waitUntil = useStore(binanceWait, (st) => st.until);
+  const [waitNow, setWaitNow] = useState(Date.now());
+  useEffect(() => {
+    if (waitUntil <= Date.now()) return;
+    const t = setInterval(() => setWaitNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [waitUntil]);
 
   const el = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -450,6 +475,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
     chart.applyOptions({ timeScale: { secondsVisible: interval === '1s' } });
     let cancelled = false;
     let stopWs: (() => void) | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let loadingOlder = false;
     let exhausted = false;
     setLoading(true);
@@ -538,11 +564,12 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
         const sym = meta.binance.toLowerCase();
         if (pair) {
           // two live candle streams → one ratio candle
-          setSource(isBybitSymbol(symA) || isBybitSymbol(symB) ? 'ratio of perps' : 'ratio of Binance perps');
+          const cross = pairCross(symA, symB);
+          setSource(cross ? `Binance ${cross}` : isBybitSymbol(symA) || isBybitSymbol(symB) ? 'ratio of perps' : 'ratio of Binance perps');
           let a = lastA;
           let b = lastB;
           const join = () => {
-            if (!cancelled && a && b && a.time === b.time) applyCandle(ratioCandle(a, b, scale));
+            if (!cancelled && a && b && a.time === b.time) applyCandle({ ...ratioCandle(a, b, scale), merge: true });
           };
           const stopA = streamKlines(symA, interval, (c) => {
             a = c;
@@ -585,7 +612,13 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
           });
         }
       })
-      .catch((e) => !cancelled && setError(String(e.message ?? e)));
+      .catch((e) => {
+        if (cancelled) return;
+        // plain words, and a fresh try on its own when waiting can help (busy exchange, connection blip)
+        const p = loadProblem(e, coin);
+        setError(p.text);
+        if (p.retry) retryTimer = setTimeout(() => !cancelled && setRetry((n) => n + 1), 15_000);
+      });
 
     // scroll-back: load older candles when the user reaches the left edge
     const onRange = (r: { from: number; to: number } | null) => {
@@ -626,13 +659,14 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
 
     return () => {
       cancelled = true;
+      clearTimeout(retryTimer);
       stopWs?.();
       // when the window closes the chart is already gone by now
       if (chartRef.current) chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
       dataRef.current = { candles: [], stats: new Map(), byTime: new Map() };
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [coin, interval, priceSrc]);
+  }, [coin, interval, priceSrc, retry]);
 
   /** auto-scale the price again and show the latest candles */
   const fit = () => {
@@ -849,7 +883,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
         )}
         {searchOpen && <IndicatorSearch active={specs} onAdd={addIndicator} onRemove={(id) => setSpecs(specs.filter((x) => x.id !== id))} onClose={() => setSearchOpen(false)} />}
         {sessionAsset && <MarketSessionButton on={!!win.props.sessions} tfOk={sessionTf} onToggle={() => setWinProps(win.id, { sessions: !win.props.sessions })} />}
-        {loading && !error && <div className="chart-overlay">Loading {coin}…</div>}
+        {loading && !error && <div className="chart-overlay">{loadingText(coin, waitNow)}</div>}
         {error && <div className="chart-overlay err">{error}</div>}
       </div>
     </WindowFrame>

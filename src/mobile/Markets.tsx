@@ -35,7 +35,7 @@ export function Markets({ onOpen }: { onOpen: (c: Coin) => void }) {
   useEffect(() => {
     if (tf !== '24h') ensureChanges();
   }, [tf]);
-  useEffect(() => keepVolumesFresh(tf), [tf]);
+  useEffect(() => keepVolumesFresh(tf, list === 'volume' ? 60_000 : 5 * 60_000), [tf, list]);
 
   const pctOf = (c: Coin) => changePct(c, tf, tickers[c]);
   const volOf = (c: Coin) => volumeOver(c, tf, tickers[c]);

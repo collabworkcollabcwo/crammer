@@ -3,6 +3,7 @@ import { CoinSearch } from '../components/CoinSearch';
 import { fmtPrice, fmtUsd } from '../lib/format';
 import { useNow, useSize } from '../lib/hooks';
 import { BUCKETS, buildLiqMap, cachedLiqMap, LIQ_RANGES, magnets, type LiqMap, type LiqRange } from '../lib/liqmap';
+import { loadProblem } from '../lib/binanceGate';
 import { useTicker } from '../lib/market';
 import { MONO } from '../lib/theme';
 import type { Coin } from '../lib/symbols';
@@ -115,7 +116,7 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
           setMap(m);
           setError(null);
         })
-        .catch((e) => alive && setError(e instanceof Error ? e.message : String(e)))
+        .catch((e) => alive && setError(loadProblem(e, `the ${coin} liquidation map`).text))
         .finally(() => alive && setLoading(false));
     };
     setMap(cachedLiqMap(coin, range));
