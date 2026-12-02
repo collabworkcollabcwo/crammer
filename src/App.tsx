@@ -53,6 +53,13 @@ const LAUNCH: { label: string; cmd: string; title: string; kind?: WinKind }[] = 
   { label: '?', cmd: 'HELP', title: 'Help' },
 ];
 
+/** Home: the normal screen — no full-screen map, no window filling the screen (the layout itself stays). */
+function goHome() {
+  fullMap.set({ mode: null });
+  const s = workspace.get();
+  if (s.wins.some((w) => w.max)) workspace.set({ wins: s.wins.map((w) => (w.max ? { ...w, max: false } : w)) });
+}
+
 /**
  * A window button in the top bar: the window fills the whole screen (opening it if needed, bringing
  * it back from the top bar if it was tucked there). Pressed again while it fills the screen, it goes
@@ -239,9 +246,9 @@ function TopBar() {
   };
   return (
     <header className="top">
-      <div className="brand">
+      <button className="brand" onClick={goHome} title="Home: back to your normal screen (closes the full-screen map, puts full-screen windows back)">
         <span className="brand-mark">◆</span> CRAM<span className="brand-dim">TERMINAL</span>
-      </div>
+      </button>
       {/* every section can be dragged to another spot (grab it anywhere outside its buttons, or on them and move) */}
       <div className="top-secs" ref={secs.box}>
         {secs.order.map((id) => (

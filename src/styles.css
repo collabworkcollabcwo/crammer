@@ -97,10 +97,23 @@ body.dragging * {
 .brand {
   display: flex;
   align-items: center;
+  font: inherit;
   font-weight: 800;
   letter-spacing: 0.08em;
   color: var(--accent);
   white-space: nowrap;
+  background: none;
+  border: 0;
+  padding: 0 6px;
+  margin-left: -6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.brand:hover {
+  background: var(--panel-2);
+}
+.brand:hover .brand-dim {
+  color: var(--text);
 }
 .brand-mark {
   margin-right: 6px;
