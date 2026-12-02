@@ -10,7 +10,7 @@ import { WindowFrame } from './WindowFrame';
 import { setWinProps, type Win } from './workspace';
 
 const AXIS_W = 66;
-const PROF_W = 150;
+const PROF_W = 172;
 const TIME_H = 22;
 const BG = '#05070b';
 const UP = '#e9eef5';
@@ -360,46 +360,118 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
         ctx.fillRect(profX + 2, yOf(priceOf(k)) - bh / 2, len, Math.max(1, bh - 0.4));
       }
 
-      // the biggest clusters in view, with how much is waiting there — readable without hovering
-      const peaks: { usd: number; y: number; up: boolean }[] = [];
+      // the biggest clusters in view — the 3 biggest above the price and the 3 biggest below — each tied
+      // to its exact band: its bar drawn bright, a pill with its price and amount, and the band traced on the map
+      type Peak = { k: number; usd: number; y: number; up: boolean; len: number };
+      const peaks: Peak[] = [];
       for (let k = kLo; k <= kHi; k++) {
         const v = map.cells[last + k];
-        if (!max || v < max * 0.18) continue;
+        if (!max || v < max * 0.15) continue;
         let top = true;
         for (let j = Math.max(0, k - 4); j <= Math.min(BUCKETS - 1, k + 4) && top; j++) if (j !== k && map.cells[last + j] > v) top = false;
         if (!top) continue;
         let usd = 0;
         for (let j = Math.max(0, k - 3); j <= Math.min(BUCKETS - 1, k + 3); j++) usd += map.cells[last + j];
-        peaks.push({ usd, y: yOf(priceOf(k)), up: priceOf(k) > ref });
+        peaks.push({ k, usd, y: yOf(priceOf(k)), up: priceOf(k) > ref, len: (v / max) * room });
       }
-      peaks.sort((x, y) => y.usd - x.usd);
-      const placed: number[] = [];
-      ctx.font = `700 10px ${MONO}`;
-      ctx.textBaseline = 'middle';
-      ctx.textAlign = 'right';
-      for (const pk of peaks) {
-        if (placed.length >= 10) break;
-        if (pk.y < 24 || pk.y > plotH - 16) continue; // clear of the totals at the top and bottom
-        if (placed.some((y) => Math.abs(y - pk.y) < 14)) continue;
-        placed.push(pk.y);
-        const text = fmtUsd(pk.usd);
-        const w = ctx.measureText(text).width + 10;
-        const xr = profX + PROF_W - 4;
-        ctx.fillStyle = 'rgba(5,7,11,0.8)';
+      const pick = (up: boolean) => {
+        const out: Peak[] = [];
+        for (const pk of peaks.filter((x) => x.up === up).sort((x, y) => y.usd - x.usd)) {
+          if (out.length >= 3) break;
+          if (pk.y < 26 || pk.y > plotH - 20) continue; // clear of the totals at the top and bottom
+          if (out.some((o) => Math.abs(o.y - pk.y) < 18)) continue;
+          out.push(pk);
+        }
+        return out;
+      };
+      const chosen = [...pick(true), ...pick(false)];
+      for (const pk of chosen) {
+        const col = pk.up ? SHORT_C : LONG_C;
+        ctx.fillStyle = col;
+        ctx.fillRect(profX + 2, pk.y - Math.max(1.5, bh) / 2, Math.max(2, pk.len), Math.max(1.5, bh));
+        const pTxt = axisPx(coin, priceOf(pk.k));
+        const uTxt = fmtUsd(pk.usd);
+        ctx.font = `600 10px ${MONO}`;
+        const pw = ctx.measureText(pTxt).width;
+        ctx.font = `700 10px ${MONO}`;
+        const uw = ctx.measureText(uTxt).width;
+        const w = pw + uw + 18;
+        const xr = profX + PROF_W - 3;
+        const xl = xr - w;
+        // a dotted lead from the end of the bar to its pill
+        const end = profX + 2 + Math.max(2, pk.len) + 2;
+        if (end < xl - 3) {
+          ctx.strokeStyle = col;
+          ctx.globalAlpha = 0.55;
+          ctx.setLineDash([1, 2]);
+          ctx.beginPath();
+          ctx.moveTo(end, Math.round(pk.y) + 0.5);
+          ctx.lineTo(xl, Math.round(pk.y) + 0.5);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.globalAlpha = 1;
+        }
+        ctx.fillStyle = 'rgba(10,13,19,0.94)';
+        ctx.strokeStyle = pk.up ? 'rgba(61,220,151,0.55)' : 'rgba(255,92,122,0.55)';
+        ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.roundRect(xr - w, pk.y - 7.5, w, 15, 3);
+        ctx.roundRect(xl, pk.y - 8, w, 16, 4);
         ctx.fill();
-        ctx.fillStyle = pk.up ? SHORT_C : LONG_C;
-        ctx.fillText(text, xr - 5, pk.y + 0.5);
+        ctx.stroke();
+        ctx.textBaseline = 'middle';
+        ctx.font = `600 10px ${MONO}`;
+        ctx.fillStyle = '#c9d1dc';
+        ctx.fillText(pTxt, xl + 6, pk.y + 0.5);
+        ctx.font = `700 10px ${MONO}`;
+        ctx.fillStyle = col;
+        ctx.fillText(uTxt, xl + pw + 12, pk.y + 0.5);
       }
-      ctx.textAlign = 'left';
       ctx.restore();
+
+      // trace each labelled band on the map, from where it began to the right edge
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, plotW, plotH);
+      ctx.clip();
+      for (const pk of chosen) {
+        let c = cols - 1;
+        while (c > 0 && map.cells[(c - 1) * BUCKETS + pk.k] > 0) c--;
+        const x0 = Math.max(0, xOf(c) - colW / 2);
+        const y = Math.round(pk.y) + 0.5;
+        const col = pk.up ? SHORT_C : LONG_C;
+        // a dark edge under a bright line, so it reads on top of any heat colour
+        ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+        ctx.lineWidth = 3.4;
+        ctx.beginPath();
+        ctx.moveTo(x0, y);
+        ctx.lineTo(plotW, y);
+        ctx.stroke();
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([6, 3]);
+        ctx.beginPath();
+        ctx.moveTo(x0, y);
+        ctx.lineTo(plotW, y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        // where the band begins
+        ctx.beginPath();
+        ctx.arc(x0 + 3, y, 3.2, 0, Math.PI * 2);
+        ctx.fillStyle = col;
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(0,0,0,0.8)';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
+      ctx.restore();
+
       if (price && mag) {
         ctx.font = `600 10px ${MONO}`;
+        ctx.textBaseline = 'alphabetic';
         ctx.fillStyle = SHORT_C;
-        ctx.fillText(`▲ ${fmtUsd(mag.above)}`, profX + 6, 13);
+        ctx.fillText(`▲ Shorts above  ${fmtUsd(mag.above)}`, profX + 6, 14);
         ctx.fillStyle = LONG_C;
-        ctx.fillText(`▼ ${fmtUsd(mag.below)}`, profX + 6, plotH - 6);
+        ctx.fillText(`▼ Longs below  ${fmtUsd(mag.below)}`, profX + 6, plotH - 7);
       }
     }
 
