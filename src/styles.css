@@ -3104,42 +3104,6 @@ b.mkt-regular {
   border-top: 1px solid rgba(255, 255, 255, 0.07);
   font-size: 10.5px;
 }
-.lm-tip-real {
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px solid rgba(255, 255, 255, 0.07);
-  font-size: 10.5px;
-  line-height: 1.5;
-}
-.lm-tip-real b {
-  color: #fff;
-}
-.lm-tip-real.long {
-  color: #ff5c7a;
-}
-.lm-tip-real.short {
-  color: #3ddc97;
-}
-.lm-dot-key {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  margin-left: 6px;
-  color: rgba(190, 198, 210, 0.75);
-}
-.lm-dot-key i {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  border: 1px solid #000;
-}
-.lm-dot-key i.long {
-  background: #ff5c7a;
-}
-.lm-dot-key i.short {
-  background: #3ddc97;
-  margin-right: 3px;
-}
 .lm-tip-side.short {
   color: #3ddc97;
 }
