@@ -267,7 +267,67 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
       }
     };
 
+    /*
+     * Drag up / down with the mouse moves the chart up / down. The chart library ignores vertical drags
+     * while the price range fits itself to the candles, so a drag that is mostly vertical takes the range
+     * over (auto-fit off, like TradingView); ⤢ or a double-click on the price numbers fits it again.
+     * Sideways drags stay the library's. Drawing tools and dragging a drawing are left alone.
+     */
+    const host = el.current!;
+    let drag: { x: number; y: number; mode: 'wait' | 'vert' | 'off'; range: { from: number; to: number } | null; perPx: number } | null = null;
+    const onDown = (e: MouseEvent) => {
+      drag = null;
+      if (e.button !== 0 || manager.tool() || manager.hoveredId()) return;
+      const r = host.getBoundingClientRect();
+      if (e.clientX > r.right - candles.priceScale().width()) return; // the price numbers keep their stretch
+      if (e.clientY - r.top > (chart.panes()[0]?.getHeight() ?? r.height)) return; // indicator panes, time axis
+      // once auto-fit is off the library moves the chart up and down by itself
+      drag = { x: e.clientX, y: e.clientY, mode: candles.priceScale().options().autoScale ? 'wait' : 'off', range: null, perPx: 0 };
+    };
+    const onMove = (e: MouseEvent) => {
+      if (!drag || drag.mode === 'off') return;
+      if (!(e.buttons & 1)) {
+        drag = null;
+        return;
+      }
+      const dx = e.clientX - drag.x;
+      const dy = e.clientY - drag.y;
+      if (drag.mode === 'wait') {
+        if (Math.hypot(dx, dy) < 5) return;
+        if (Math.abs(dy) <= Math.abs(dx)) {
+          drag.mode = 'off'; // sideways: the library's
+          return;
+        }
+        const ps = candles.priceScale();
+        const a = candles.coordinateToPrice(0);
+        const b = candles.coordinateToPrice(100);
+        const range = ps.getVisibleRange();
+        if (a == null || b == null || !range) {
+          drag.mode = 'off';
+          return;
+        }
+        drag.range = range;
+        drag.perPx = (a - b) / 100;
+        ps.setAutoScale(false);
+        ps.setVisibleRange(range);
+        drag.mode = 'vert';
+      }
+      if (drag.mode === 'vert' && drag.range) {
+        const shift = dy * drag.perPx;
+        candles.priceScale().setVisibleRange({ from: drag.range.from + shift, to: drag.range.to + shift });
+      }
+    };
+    const onUp = () => {
+      drag = null;
+    };
+    host.addEventListener('mousedown', onDown, true);
+    window.addEventListener('mousemove', onMove, true);
+    window.addEventListener('mouseup', onUp, true);
+
     return () => {
+      host.removeEventListener('mousedown', onDown, true);
+      window.removeEventListener('mousemove', onMove, true);
+      window.removeEventListener('mouseup', onUp, true);
       clearTimeout(saveTimer);
       manager.destroy();
       setDm(null);
