@@ -17,8 +17,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const OUT = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'data', 'contracts.json');
-const cacheDir = process.argv.includes('--cache') ? process.argv[process.argv.indexOf('--cache') + 1] : null;
+const arg = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null);
+const OUT = arg('--out') ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'data', 'contracts.json');
+const cacheDir = arg('--cache');
 const CG = 'https://api.coingecko.com/api/v3';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
@@ -142,18 +143,26 @@ const chainName = new Map(platforms.map((p) => [p.id, p.name]));
 /** chain → the coin that is that chain's own currency (ethereum → ethereum, binance-smart-chain → binancecoin) */
 const nativeOf = new Map(platforms.map((p) => [p.id, p.native_coin_id]));
 const natives = new Set([...nativeOf.values()].filter(Boolean));
+/** chains that run on ETH or BTC: their own token is an ordinary contract there (ZK on zkSync, SCR on Scroll) */
+const BORROWED = new Set(['ethereum', 'bitcoin', 'wrapped-bitcoin']);
 /** a chain's own currency "on" its own chain (SUI on sui) is not a contract to paste anywhere */
-const isOwn = (id, chain) => chain === id || nativeOf.get(chain) === id;
+const isOwn = (id, chain) => nativeOf.get(chain) === id || (chain === id && !BORROWED.has(nativeOf.get(chain)));
+/**
+ * Some "addresses" on CoinGecko are not contracts: a Cosmos coin seen from another chain (ibc/…) or its
+ * unit name (uusd), an inscription on Bitcoin, a chain's built-in system address, NEO's own two assets.
+ * (The same test is in src/lib/contracts.ts for coins looked up while the app runs.)
+ */
+const notContract = (chain, a) => /^ibc\//.test(a) || /^u[a-z]{2,}$/.test(a) || /^0x0{30,}/.test(a) || chain === 'ordinals' || (chain === 'neo' && !a.startsWith('0x'));
 
 /** The coin's own page says for sure which chain is home, and whether it is a token at all. */
 async function fromPage(id) {
   const d = await cached(`coin-${id}.json`, `/coins/${id}?localization=false&tickers=false&market_data=false&community_data=false&developer_data=false`);
   const chain = d.asset_platform_id;
   const address = chain ? d.contract_address || d.platforms?.[chain] : null;
-  return chain && address && !isOwn(id, chain) ? [chain, address] : null;
+  return chain && address && !isOwn(id, chain) && !notContract(chain, address) ? [chain, address] : null;
 }
 
-const checkN = process.argv.includes('--check') ? +process.argv[process.argv.indexOf('--check') + 1] : 12;
+const checkN = +(arg('--check') ?? 12);
 const coins = {};
 const chains = {};
 const unsure = [];
@@ -163,7 +172,7 @@ for (const [coin, f] of [...found].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
   const entries = Object.entries(byId.get(f.id)?.platforms ?? {}).filter(([k, v]) => k && v);
   // the first one listed is the coin's home chain
   const home = entries[0];
-  if (!home) {
+  if (!home || notContract(home[0], home[1])) {
     coins[base] = [f.id];
     continue;
   }
