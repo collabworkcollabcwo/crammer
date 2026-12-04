@@ -74,6 +74,7 @@ RVOL = bar volume ÷ average bar volume over the lookback (24h for intraday, 7d 
 
 - Short-window changes and volumes (5m–4H) for all liquid coins: `src/lib/changes.ts` seeds 1m/5m klines once, then samples live prices; volumes refresh once a minute while the Volume view is open.
 - Market caps: circulating supply from CoinGecko's free API (`/coins/markets`, top 500, refreshed every 30 min) × live Binance price. See `src/lib/mcap.ts`.
+- Contract addresses (the copy icon beside a coin's name): a list built into the app, `src/data/contracts.json`, made by `node scripts/contracts.mjs` (run it now and then so new listings are in it). A coin only gets an address when its ticker and its price both match the exchange; a coin missing from the list is looked up once on CoinGecko. See `src/lib/contracts.ts`.
 
 - 1s candles come from Binance spot (`api.binance.com`, `stream.binance.com`), because futures has no 1s interval.
 - Binance USDⓈ-M perps: REST `fapi.binance.com`; websocket `wss://fstream.binance.com/market/stream`. The old `/stream` path connects but sends nothing.

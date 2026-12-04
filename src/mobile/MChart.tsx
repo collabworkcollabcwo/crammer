@@ -13,6 +13,7 @@ import { alpha, BG, BORDER, DOWN, GRID, MONO, MUTED, toChartTime, UP } from '../
 import { LOOKBACK, VERDICT_INFO, verdictText, verdictTone, volumeStats, type VolStat } from '../lib/volume';
 import { reconnectingWs } from '../lib/ws';
 import { useBack } from './back';
+import { CopyCA } from '../components/CopyCA';
 import { Chips, CoinSheet, Pct, Star, tap } from './shared';
 
 /*
@@ -506,7 +507,9 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
         <div className="m-quote">
           <div>
             <div className="m-quote-name">
-              <Star coin={coin} /> <b>{coin}</b> <span>{meta(coin).name !== coin ? meta(coin).name : 'Perp'}</span>
+              <Star coin={coin} /> <b>{coin}</b>
+              <CopyCA key={coin} coin={coin} price={t?.last} said onCopied={tap} />
+              <span>{meta(coin).name !== coin ? meta(coin).name : 'Perp'}</span>
             </div>
             <div key={t?.ts} className={`m-quote-px ${t?.tick === 1 ? 'tick-up' : t?.tick === -1 ? 'tick-down' : ''}`}>
               {fmtPrice(coin, t?.last)}

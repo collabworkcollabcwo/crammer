@@ -1083,3 +1083,30 @@
     0 0 0 1px rgba(255, 160, 40, 0.45),
     0 10px 28px rgba(0, 0, 0, 0.6);
 }
+
+/* ---------- copy the coin's contract address (beside its name on the chart) ---------- */
+.m-app .ca-copy {
+  width: 30px;
+  height: 30px;
+  margin: -2px -3px;
+  border-radius: 8px;
+}
+.m-app .ca-copy svg {
+  width: 17px;
+  height: 17px;
+}
+.m-app .ca-copy:active {
+  background: #161c25;
+}
+.ca-said {
+  color: var(--up);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.ca-said.failed {
+  color: var(--down);
+}
+/* while it says "Copied", the coin's long name makes room */
+.m-quote-name .ca-said ~ span {
+  display: none;
+}

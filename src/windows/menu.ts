@@ -4,7 +4,9 @@
  */
 import { requestCard } from '../components/AssetCard';
 import { toast, type MenuItem } from '../components/ContextMenu';
-import { addMyCoin, getMyCoins, isPair, removeMyCoin, type Coin } from '../lib/symbols';
+import { contractOf, copyText } from '../lib/contracts';
+import { market } from '../lib/market';
+import { addMyCoin, getMyCoins, isPair, plainName, removeMyCoin, type Coin } from '../lib/symbols';
 import {
   closeWindow,
   copyWindow,
@@ -78,6 +80,14 @@ export function buildMenu(coin: Coin | undefined, winId: string | undefined, at?
       },
     });
     if (!isPair(c)) items.push({ label: mine ? `Remove ${c} from my coins` : `Add ${c} to my coins`, disabled: mine && getMyCoins().length <= 1, onClick: () => (mine ? removeMyCoin(c) : addMyCoin(c)) });
+    // tokens only: a chain's own coin (BTC, SOL) has no contract
+    const ca = contractOf(c, market.get().tickers[c]?.last);
+    if (ca)
+      items.push({
+        label: `Copy ${plainName(c)} contract address`,
+        hint: ca.chain,
+        onClick: () => void copyText(ca.address).then((ok) => toast(ok ? `${plainName(c)} contract address copied · ${ca.chain}` : "Couldn't copy: the browser didn't allow it")),
+      });
   }
 
   if (win) {
