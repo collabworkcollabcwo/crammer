@@ -1,3 +1,5 @@
+import { fullMap, toggleFullMap, type FullMapMode } from './fullmap';
+import { IconX } from '@tabler/icons-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { LOOKBACK_LABEL } from '../lib/volume';
 import { CHANGE_CAP, CHANGE_TF_LABEL, CHANGE_TFS, changePct, ensureChanges, keepVolumesFresh, useChangesProgress, volumeOver, type ChangeTf } from '../lib/changes';
@@ -45,7 +47,7 @@ const EMA_MODES: { id: EmaMode; label: string; title: string }[] = [
 ];
 const STATE_TEXT: Record<EmaState, (above: boolean) => string> = {
   approach: (above) => (above ? '↓ falling to EMA' : '↑ rising to EMA'),
-  crossed: (above) => (above ? '✕ broke above' : '✕ broke below'),
+  crossed: (above) => (above ? 'broke above' : 'broke below'),
   away: (above) => (above ? 'moving up, away' : 'moving down, away'),
 };
 /** distance from the EMA (in %) that gets the full color */
@@ -423,7 +425,7 @@ function MarketMap({ w, h, view, tf, emaTf, emaMode, setHover, onFocus, limit, a
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [w, h, view, tf, emaTf, emaMode, slot, haveData, stocks.length, myCoins.join(','), crypto.length, Object.keys(supply).length > 0, progress.version, emaProgress.version, view === 'liqs' ? liqs.length : 0]);
 
-  if (!haveData) return <div className="empty">Loading market…</div>;
+  if (!haveData) return <div className="empty loading">Loading the market…</div>;
 
   const loadingTf = !isEma && tf !== '24h' && view !== 'liqs' && view !== 'mcap' && (progress.loading || progress.loaded === 0);
   const emptyMsg = isEma
@@ -456,7 +458,7 @@ function MarketMap({ w, h, view, tf, emaTf, emaMode, setHover, onFocus, limit, a
   return (
     <>
       <div className="map">
-        {rects.length === 0 && <div className="empty">{emptyMsg}</div>}
+        {rects.length === 0 && <div className={`empty ${/^(Loading|Working out)/.test(emptyMsg) ? 'loading' : ''}`}>{emptyMsg}</div>}
         {rects.map((r) => {
           const t = tickers[r.coin];
           const pct = pctOf(r.coin);
@@ -466,7 +468,8 @@ function MarketMap({ w, h, view, tf, emaTf, emaMode, setHover, onFocus, limit, a
           const mc = marketCap(supply, r.coin, t?.last);
           const minSide = Math.min(r.w, r.h);
           const big = r.w > 70 && r.h > 46;
-          const fs = Math.max(9, Math.min(26, minSide / 4));
+          // the name is as big as the square allows, and never wider than it (a long name gets a smaller size, not cut off)
+          const fs = Math.max(9, Math.min(26, minSide / 4, (r.w - 8) / (String(r.coin).length * 0.7)));
           const pctText = pct == null ? '…' : fmtPct(pct);
           const gap = isEma ? gapOf(r.coin) : null;
           // the headline number under the coin name: what this view is about
@@ -581,9 +584,7 @@ function MarketMap({ w, h, view, tf, emaTf, emaMode, setHover, onFocus, limit, a
 
 /* ---------------- the whole screen as one heatmap (top bar: Crypto map / Stock map) ---------------- */
 
-export type FullMapMode = 'crypto' | 'stocks';
-export const fullMap = createStore<{ mode: FullMapMode | null }>({ mode: null });
-export const toggleFullMap = (mode: FullMapMode) => fullMap.set((s) => ({ mode: s.mode === mode ? null : mode }));
+export { fullMap, toggleFullMap, type FullMapMode };
 
 type FullView = View | 'split';
 const FULL_VIEWS: Record<FullMapMode, FullView[]> = { crypto: ['split', 'mcap', 'gainers', 'losers', 'volume'], stocks: ['split', 'stocks', 'sgainers', 'slosers'] };
@@ -651,7 +652,7 @@ function FullMap({ mode }: { mode: FullMapMode }) {
           ))}
         </div>
         <button className="fullmap-close" onClick={close} title="Back to the terminal (Esc)">
-          ✕ Back to terminal
+          <IconX size={13} stroke={2} /> Back to terminal
         </button>
       </div>
       <div className="hm hm-map fullmap-body" ref={bodyRef} onMouseLeave={() => setHover(null)}>

@@ -295,12 +295,17 @@ export function DrawToolbar({ dm, hidden, onHidden, onClearAll }: { dm: DrawingM
     dm.setStayInDrawingMode(settings.keep);
     localStorage.setItem(LS_SETTINGS, JSON.stringify(settings));
   }, [dm, settings]);
-  // a click anywhere else closes a flyout
+  // a click anywhere else, or Esc, closes a flyout
   useEffect(() => {
     if (!open) return;
     const onDown = (e: PointerEvent) => !tip.box.current?.contains(e.target as Node) && setOpen(null);
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(null);
     document.addEventListener('pointerdown', onDown, true);
-    return () => document.removeEventListener('pointerdown', onDown, true);
+    document.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true);
+      document.removeEventListener('keydown', onKey, true);
+    };
   }, [open, tip.box]);
 
   const arm = (g: Group | null, k: DrawingKind) => {

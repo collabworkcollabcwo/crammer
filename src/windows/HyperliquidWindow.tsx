@@ -16,9 +16,11 @@ export function HyperliquidWindow({ win, focused }: { win: Win; focused: boolean
     <WindowFrame win={win} focused={focused} code="HL" title="Hyperliquid">
       <div className="hl">
         <div className="hl-section">
-          <div className="vb-section-label">Markets · live from api.hyperliquid.xyz</div>
-          {error && <div className="empty err">Hyperliquid unreachable: {error}</div>}
-          {!data && !error && <div className="empty">Loading…</div>}
+          <div className="vb-section-label">
+            Your watchlist on Hyperliquid <i className="muted">· live, refreshed every 5 seconds</i>
+          </div>
+          {error && !data && <div className="empty err">Can’t reach Hyperliquid right now — trying again every few seconds.</div>}
+          {!data && !error && <div className="empty loading">Loading Hyperliquid markets…</div>}
           {data && (
             <table className="wl">
               <thead>
@@ -26,8 +28,8 @@ export function HyperliquidWindow({ win, focused }: { win: Win; focused: boolean
                   <th>Coin</th>
                   <th className="r">Mark</th>
                   <th className="r">24h</th>
-                  <th className="r" title="HL mark vs Binance perp last">vs Binance</th>
-                  <th className="r" title="Hourly funding (annualized in tooltip)">Funding 1h</th>
+                  <th className="r" title="Hyperliquid's price compared with Binance's perpetual: above zero, it trades higher on Hyperliquid">vs Binance</th>
+                  <th className="r" title="Funding paid every hour (hover a value for the yearly rate)">Funding 1h</th>
                   <th className="r">Open int.</th>
                   <th className="r">24h vol</th>
                   <th className="r">Max lev.</th>
@@ -47,7 +49,7 @@ export function HyperliquidWindow({ win, focused }: { win: Win; focused: boolean
                         {arrow(a.chgPct)} {fmtPct(a.chgPct)}
                       </td>
                       <td className={`r ${dirClass(basis)}`}>{basis == null ? '—' : fmtPct(basis, 3)}</td>
-                      <td className={`r ${dirClass(a.funding)}`} title={`${(a.funding * 24 * 365 * 100).toFixed(1)}% APR`}>
+                      <td className={`r ${dirClass(a.funding)}`} title={`${(a.funding * 24 * 365 * 100).toFixed(1)}% a year at this rate`}>
                         {(a.funding * 100).toFixed(4)}%
                       </td>
                       <td className="r">{fmtUsd(a.oiUsd)}</td>
@@ -61,24 +63,6 @@ export function HyperliquidWindow({ win, focused }: { win: Win; focused: boolean
           )}
         </div>
 
-        <div className="hl-section hl-next">
-          <div className="vb-section-label">Trading · next session</div>
-          <div className="hl-todo">
-            <div>
-              <span className="badge tone-neutral">SOON</span> Connect an API wallet (agent key — can trade, can't withdraw)
-            </div>
-            <div>
-              <span className="badge tone-neutral">SOON</span> Positions, open orders, PnL and margin
-            </div>
-            <div>
-              <span className="badge tone-neutral">SOON</span> Order ticket — market / limit, size in USD, leverage
-            </div>
-            <div>
-              <span className="badge tone-neutral">SOON</span> Trade from the chart — click a price to place a limit
-            </div>
-          </div>
-          <div className="muted small">Read-only for now — no keys stored, nothing can be traded from this window yet.</div>
-        </div>
       </div>
     </WindowFrame>
   );

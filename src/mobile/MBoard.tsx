@@ -1,3 +1,4 @@
+import { IconX } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 import { fmtPrice } from '../lib/format';
 import { market } from '../lib/market';
@@ -134,7 +135,7 @@ export function MBoard({ onOpen }: { onOpen: (c: Coin) => void }) {
                     setCoins(coins.filter((x) => x !== c));
                   }}
                 >
-                  ✕
+                  <IconX size={12} stroke={2.5} />
                 </button>
               )}
               <div className="m-btile-top">

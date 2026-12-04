@@ -1,11 +1,11 @@
 export const UP = '#16c784';
 export const DOWN = '#ea3943';
 export const ACCENT = '#ffa028';
-export const BG = '#0b0d10';
-export const GRID = '#151a21';
-export const BORDER = '#232a33';
-export const TEXT = '#c9d1dc';
-export const MUTED = '#7d8796';
+export const BG = '#0c0e12';
+export const GRID = '#12151b';
+export const BORDER = '#1c2129';
+export const TEXT = '#c6ccd6';
+export const MUTED = '#808a98';
 export const EMA_COLORS = { 20: '#4ea1ff', 50: '#c792ea', 200: '#e5c07b' } as const;
 export const MONO = '"JetBrains Mono", "SF Mono", Menlo, Consolas, monospace';
 

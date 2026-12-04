@@ -1,3 +1,4 @@
+import { IconFocusCentered, IconRefresh, IconSearch } from '@tabler/icons-react';
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { CoinSearch } from '../components/CoinSearch';
 import { fmtPrice, fmtUsd } from '../lib/format';
@@ -629,7 +630,7 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
             setSearching({ position: 'fixed', top: r.bottom + 6, left: Math.max(8, Math.min(r.left, window.innerWidth - 486)) });
           }}
         >
-          ⌕
+          <IconSearch size={12} stroke={2.25} />
         </button>
       </div>
       <div className="seg">
@@ -641,12 +642,12 @@ export function LiqMapWindow({ win, focused }: { win: Win; focused: boolean }) {
       </div>
       {zoomed && (
         <button className="lm-refresh" title="Back to the full map (or double-click it)" onClick={() => setView(null)}>
-          ⤢ Reset view
+          <IconFocusCentered size={12} stroke={2} /> Reset view
         </button>
       )}
       <span className="lm-status">{loading && !map ? 'building…' : loading ? 'updating…' : ago != null ? (ago < 1 ? 'updated just now' : `updated ${ago}m ago`) : ''}</span>
       <button className="lm-refresh" title="Rebuild now (it also refreshes by itself every 5 minutes)" onClick={() => setKick((k) => k + 1)}>
-        ↻
+        <IconRefresh size={12} stroke={2} />
       </button>
     </>
   );

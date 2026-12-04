@@ -1,3 +1,4 @@
+import { IconChevronRight } from '@tabler/icons-react';
 import { useEffect, useRef, useState } from 'react';
 import { execute, suggest, type Suggestion } from '../windows/commands';
 
@@ -104,7 +105,7 @@ export function CommandBar() {
 
   return (
     <div className="cmdbar">
-      <span className="cmd-prompt">›</span>
+      <IconChevronRight className="cmd-prompt" size={16} stroke={2.75} />
       <div className="cmd-field">
         <input
           ref={inputRef}
@@ -112,7 +113,7 @@ export function CommandBar() {
           value={value}
           spellCheck={false}
           autoComplete="off"
-          placeholder="Type anything —  any coin (DOGE)  ·  a pair (ETH/BTC)  ·  SOL 4H  ·  RSI  ·  HM  ·  LIQ  ·  HELP"
+          placeholder="Type a coin or a command   DOGE  ·  ETH/BTC  ·  SOL 4H  ·  RSI  ·  LIQ  ·  HELP"
           onChange={(e) => {
             setValue(e.target.value.toUpperCase());
             setOpen(true);
@@ -138,12 +139,17 @@ export function CommandBar() {
                 <span className="cmd-sugg-desc">{s.desc}</span>
               </div>
             ))}
-            <div className="cmd-sugg-hint">↑↓ choose · Tab complete · Enter run · Esc cancel</div>
+            <div className="cmd-sugg-hint">
+              <kbd>↑</kbd>
+              <kbd>↓</kbd> choose <kbd>Tab</kbd> complete <kbd>Enter</kbd> run <kbd>Esc</kbd> cancel
+            </div>
           </div>
         )}
       </div>
       {status && <span className={`cmd-status ${status.ok ? 'ok' : 'err'}`}>{status.msg}</span>}
-      <span className="cmd-kbd" title="Focus the command line">⌘K</span>
+      <span className="cmd-kbd" title="Jump to the command line from anywhere (or just start typing)">
+        {/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K'}
+      </span>
     </div>
   );
 }

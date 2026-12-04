@@ -1,3 +1,4 @@
+import { IconStar, IconStarFilled } from '@tabler/icons-react';
 import { useMemo, useState } from 'react';
 import { fmtPrice, fmtTime, fmtUsd } from '../lib/format';
 import { useNow } from '../lib/hooks';
@@ -10,6 +11,7 @@ import { setWinProps, showChart, type Win } from './workspace';
 
 const MIN_SIZES = [0, 10_000, 50_000, 100_000, 1_000_000];
 const EXCH_NAME = { BIN: 'Binance', BYB: 'Bybit', OKX: 'OKX' } as const;
+const CONN_NAME = { binance: 'Binance', bybit: 'Bybit', okx: 'OKX' } as const;
 
 export function LiquidationsWindow({ win, focused }: { win: Win; focused: boolean }) {
   const coin = win.props.coin as Coin | undefined;
@@ -35,19 +37,7 @@ export function LiquidationsWindow({ win, focused }: { win: Win; focused: boolea
   const h24 = liqTotals(liqs, coin ?? null, now - 86_400_000);
   const since = liveSince(liqs);
 
-  // the window flips between the liquidations and a second side (empty for now)
-  const side = win.props.tab === 'b' ? 'b' : 'liq';
-  const flip = (
-    <div className="seg flip-seg">
-      <button className={side === 'liq' ? 'on' : ''} onClick={() => setWinProps(win.id, { tab: 'liq' })}>
-        Liquidations
-      </button>
-      <button className={side === 'b' ? 'on' : ''} onClick={() => setWinProps(win.id, { tab: 'b' })} title="Second side — coming later">
-        ⇄ 2
-      </button>
-    </div>
-  );
-  const toolbar = side === 'b' ? null : (
+  const toolbar = (
     <>
       <div className="seg">
         <button className={!coin ? 'on' : ''} onClick={() => setWinProps(win.id, { coin: undefined })}>
@@ -69,34 +59,31 @@ export function LiquidationsWindow({ win, focused }: { win: Win; focused: boolea
       <div className="seg">
         <button
           className={`ind-btn ${ov.showAll ? 'on' : ''}`}
-          title="Draw all big liquidations on the charts as lines at their price. Use ★ on a row to draw just that one."
+          title="Draw every big liquidation on the charts, as a line at its price. To draw just one, click its row."
           onClick={() => liqOverlay.set({ showAll: !ov.showAll })}
         >
-          {ov.showAll ? '◉ ON CHART' : '○ ON CHART'}
+          <i className={`sw-dot ${ov.showAll ? 'on' : ''}`} /> On chart
         </button>
       </div>
     </>
   );
 
   return (
-    <WindowFrame win={win} focused={focused} code="LIQ" title={flip} toolbar={toolbar} dragAnywhere closeToBar>
-      {side === 'b' ? (
-        <div className="empty flip-empty">Empty for now — this side gets its function later.</div>
-      ) : (
+    <WindowFrame win={win} focused={focused} code="LIQ" title="Liquidations" toolbar={toolbar} dragAnywhere closeToBar>
       <div className="liq">
         <div className="liq-totals">
           <LiqBar label="1h" long={h1.long} short={h1.short} note={coverageNote(since, 3_600_000, now)} />
           <LiqBar label="24h" long={h24.long} short={h24.short} note={coverageNote(since, 86_400_000, now)} />
           <div className="liq-conn">
             {(['binance', 'bybit', 'okx'] as const).map((k) => (
-              <span key={k} className={conn[k] ? 'ok' : 'off'} title={conn[k] ? 'connected' : 'reconnecting…'}>
-                ● {k}
+              <span key={k} className={conn[k] ? 'ok' : 'off'} title={conn[k] ? `${CONN_NAME[k]}: connected, liquidations arrive live` : `${CONN_NAME[k]}: reconnecting…`}>
+                <i /> {CONN_NAME[k]}
               </span>
             ))}
           </div>
         </div>
         <div className="liq-calc">
-          <span className="muted" title="Which liquidations are drawn on the charts when ON CHART is switched on. Use ★ on a row to draw just that one.">
+          <span className="muted" title="Which liquidations are drawn on the charts while On chart is switched on.">
             Chart lines
           </span>
           <div className="seg">
@@ -106,10 +93,10 @@ export function LiquidationsWindow({ win, focused }: { win: Win; focused: boolea
               </button>
             ))}
           </div>
-          <span className="muted liq-how">★ a row = show just that one · ON CHART = show them all</span>
+          <span className="muted liq-how">Click a row to mark that one on the chart</span>
           {ov.pinned.length > 0 && (
             <button className="link-btn small" onClick={() => liqOverlay.set({ pinned: [] })} title="Remove every individually picked line">
-              clear ★ ({ov.pinned.length})
+              Clear {ov.pinned.length} marked
             </button>
           )}
         </div>
@@ -121,21 +108,24 @@ export function LiquidationsWindow({ win, focused }: { win: Win; focused: boolea
             <span>Side</span>
             <span className="r">Price</span>
             <span className="r">Size</span>
-            <span title="★ = draw this liquidation on the chart">★</span>
+            <span className="pin-head" title="Marked rows are drawn on the chart">
+              <IconStarFilled size={10} />
+            </span>
           </div>
           {tape.length === 0 && (
-            <div className="empty">
+            <div className={`empty ${liqs.some((l) => !coin || l.coin === coin) ? '' : 'loading'}`}>
               {(() => {
                 const pool = liqs.filter((l) => !coin || l.coin === coin);
-                if (!pool.length) return <>Waiting for {coin ?? ''} liquidations…</>;
+                if (!pool.length) return <>Listening for {coin ? `${coin} ` : ''}liquidations — they appear here the moment they happen.</>;
                 const biggest = pool.reduce((a, b) => (b.usd > a.usd ? b : a));
                 return (
                   <>
-                    No {coin ?? ''} liquidation ≥ {fmtUsd(minUsd, 0)} in the last 24h — the biggest was {fmtUsd(biggest.usd)} ({pool.length} total).
-                    <br />
-                    <button className="link-btn" onClick={() => setMinUsd(0)}>
-                      Show all sizes
-                    </button>
+                    No {coin ? `${coin} ` : ''}liquidation of {fmtUsd(minUsd, 0)} or more in the last 24 hours. The biggest was {fmtUsd(biggest.usd)}, out of {pool.length}.
+                    <div className="empty-actions">
+                      <button className="link-btn" onClick={() => setMinUsd(0)}>
+                        Show all sizes
+                      </button>
+                    </div>
                   </>
                 );
               })()}
@@ -165,13 +155,12 @@ export function LiquidationsWindow({ win, focused }: { win: Win; focused: boolea
                 <span className="r">
                   <b>{fmtUsd(l.usd)}</b>
                 </span>
-                <span className={`pin ${ov.pinned.includes(l.id) ? 'on' : ''}`}>{ov.pinned.includes(l.id) ? '★' : '☆'}</span>
+                <span className={`pin ${ov.pinned.includes(l.id) ? 'on' : ''}`}>{ov.pinned.includes(l.id) ? <IconStarFilled size={11} /> : <IconStar size={11} stroke={1.8} />}</span>
               </div>
             );
           })}
         </div>
       </div>
-      )}
     </WindowFrame>
   );
 }
@@ -182,9 +171,13 @@ function LiqBar({ label, long, short, note }: { label: string; long: number; sho
   return (
     <div className="liqbar" title={`${label}: longs ${fmtUsd(long)} · shorts ${fmtUsd(short)}${note ? `\n${note}` : ''}`}>
       <div className="liqbar-top">
-        <span className="muted">{label}</span>
-        <span className="down">L {fmtUsd(long)}</span>
-        <span className="up">S {fmtUsd(short)}</span>
+        <span className="liqbar-k">{label}</span>
+        <span className="down">
+          <i>Longs</i> {fmtUsd(long)}
+        </span>
+        <span className="up">
+          <i>Shorts</i> {fmtUsd(short)}
+        </span>
       </div>
       <div className="liqbar-track">
         <div className="liqbar-long" style={{ width: `${lp}%` }} />

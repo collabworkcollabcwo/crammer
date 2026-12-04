@@ -106,7 +106,7 @@ export function verdictTone(s: Pick<VolStat, 'verdict' | 'movePct'>): VisualTone
 export function verdictText(s: Pick<VolStat, 'verdict' | 'movePct'>) {
   const v = VERDICT_INFO[s.verdict];
   const dir = v.tone === 'good' ? (s.movePct >= 0 ? ' ▲' : ' ▼') : '';
-  return `${v.icon} ${v.label}${dir}`;
+  return `${v.label}${dir}`;
 }
 
 export function classify(rvol: number, movePct: number, avgBodyPct: number, takerBuyPct: number, elapsed = 1): Verdict {

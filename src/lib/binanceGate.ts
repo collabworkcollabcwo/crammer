@@ -14,8 +14,10 @@ import { createStore } from './store';
 
 type Host = 'futures' | 'spot';
 // half of Binance's 2400 / 6000 a minute — shared by every Crammer tab in this browser (see `shared` below),
-// leaving room for the phone on the same Wi-Fi
-const BUDGET: Record<Host, number> = { futures: 1200, spot: 3000 };
+// leaving room for the phone on the same Wi-Fi.
+// A local dev server is on the same internet connection as the real site's open tabs but can't see their
+// budget (another address = another localStorage), so it keeps to a small slice and can never push them over.
+const BUDGET: Record<Host, number> = import.meta.env.DEV ? { futures: 300, spot: 750 } : { futures: 1200, spot: 3000 };
 const PARALLEL = 6;
 
 interface HostState {

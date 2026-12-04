@@ -66,10 +66,10 @@ export function VolumeWindow({ win, focused }: { win: Win; focused: boolean }) {
   );
 
   return (
-    <WindowFrame win={win} focused={focused} code="VOL" title="Volume benchmark · good vs bad volume" toolbar={toolbar} closeToBar>
+    <WindowFrame win={win} focused={focused} code="VOL" title="Volume benchmark" toolbar={toolbar} closeToBar>
       <div className="vb">
-        {error && <div className="empty err">Couldn't load: {error}</div>}
-        {!cards && !error && <div className="empty">Loading…</div>}
+        {error && !cards && <div className="empty err">Couldn’t load volume just now — trying again in a few seconds.</div>}
+        {!cards && !error && <div className="empty loading">Loading volume…</div>}
         {cards && (
           <div className="vb-cards">
             {cards
@@ -82,7 +82,7 @@ export function VolumeWindow({ win, focused }: { win: Win; focused: boolean }) {
         <div className="vb-rules">
           {(Object.keys(VERDICT_INFO) as Verdict[]).map((v) => (
             <span key={v} className={`badge tone-${VERDICT_INFO[v].tone === 'good' ? 'neutral' : verdictTone({ verdict: v, movePct: 0 })}`} title={VERDICT_INFO[v].help}>
-              {VERDICT_INFO[v].icon} {VERDICT_INFO[v].label}
+              {VERDICT_INFO[v].label}
             </span>
           ))}
           <span className="muted">
@@ -173,8 +173,10 @@ function VolCard({ coin, tf, stats, avgDaily }: { coin: Coin; tf: Interval; stat
         </div>
       )}
 
-      <div className="vb-section-label">
-        Last {stats.length} bars · <b className="bright">{counts.good ?? 0} confirmed</b> · <span className="tone-warn">{counts.warn ?? 0} warning</span> ·{' '}
+      <div className="vb-counts">
+        <span className="vb-section-label">Last {stats.length} bars</span>
+        <b className="bright">{counts.good ?? 0} confirmed</b>
+        <span className="tone-warn">{counts.warn ?? 0} warning</span>
         <span className="tone-thin">{counts.bad ?? 0} thin</span>
       </div>
       <div className="spark">

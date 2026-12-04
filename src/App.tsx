@@ -1,3 +1,18 @@
+import {
+  IconArrowBackUp,
+  IconArrowForwardUp,
+  IconChartBar,
+  IconChartCandle,
+  IconDroplet,
+  IconFlame,
+  IconHelp,
+  IconLayoutGrid,
+  IconRestore,
+  IconStar,
+  IconWaveSine,
+  IconX,
+  type Icon,
+} from '@tabler/icons-react';
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { CommandBar } from './components/CommandBar';
 import { ContextMenu, openMenu, Toast } from './components/ContextMenu';
@@ -15,6 +30,7 @@ import { ChartWindow } from './windows/ChartWindow';
 import { execute } from './windows/commands';
 import { buildMenu, doRedo, doUndo, handleShortcut } from './windows/menu';
 import { activeChart, closeWindow, focusWindow, history, KIND_LABEL, updateWindow } from './windows/workspace';
+import { closeFullMap } from './windows/fullmap';
 import { fullMap, FullScreenMap, HeatmapWindow, toggleFullMap } from './windows/HeatmapWindow';
 import { HelpWindow } from './windows/HelpWindow';
 import { HyperliquidWindow } from './windows/HyperliquidWindow';
@@ -41,17 +57,25 @@ const RENDER: Record<WinKind, (p: { win: Win; focused: boolean }) => ReactElemen
 };
 
 
-const LAUNCH: { label: string; cmd: string; title: string; kind?: WinKind }[] = [
-  { label: 'Chart', cmd: 'BTC G', title: 'Chart', kind: 'chart' },
-  { label: 'Heatmap', cmd: 'LM', title: 'Liquidation heatmap: where leverage would get liquidated', kind: 'liqmap' },
-  { label: 'Volume', cmd: 'VOL', title: 'Good vs bad volume benchmark', kind: 'vol' },
-  { label: 'Liqs', cmd: 'LIQ', title: 'Live liquidations', kind: 'liq' },
-  { label: 'Watch', cmd: 'W', title: 'Watchlist', kind: 'watch' },
-  { label: 'Hyperliquid', cmd: 'HL', title: 'Hyperliquid', kind: 'hl' },
-  { label: 'Tile', cmd: 'TILE', title: 'Arrange windows in a grid' },
-  { label: 'Reset', cmd: 'RESET', title: 'Default layout' },
-  { label: '?', cmd: 'HELP', title: 'Help' },
+const LAUNCH: { label: string; cmd: string; title: string; icon: Icon; kind?: WinKind }[] = [
+  { label: 'Chart', cmd: 'BTC G', title: 'Chart', icon: IconChartCandle, kind: 'chart' },
+  { label: 'Heatmap', cmd: 'LM', title: 'Liquidation heatmap: where leverage would get liquidated', icon: IconFlame, kind: 'liqmap' },
+  { label: 'Volume', cmd: 'VOL', title: 'Volume benchmark: good vs bad volume', icon: IconChartBar, kind: 'vol' },
+  { label: 'Liqs', cmd: 'LIQ', title: 'Live liquidations', icon: IconDroplet, kind: 'liq' },
+  { label: 'Watch', cmd: 'W', title: 'Watchlist', icon: IconStar, kind: 'watch' },
+  { label: 'Hyperliquid', cmd: 'HL', title: 'Hyperliquid markets', icon: IconWaveSine, kind: 'hl' },
+  // the three below act on the whole screen, so they are icons rather than more words in the row
+  { label: 'Tile', cmd: 'TILE', title: 'Tile: arrange every window in a grid', icon: IconLayoutGrid },
+  { label: 'Reset', cmd: 'RESET', title: 'Default layout (undo brings yours back)', icon: IconRestore },
+  { label: 'Help', cmd: 'HELP', title: 'Help: commands and shortcuts', icon: IconHelp },
 ];
+
+/** whether this button's window is the one filling the screen right now (the button shows as selected) */
+function isFull(b: (typeof LAUNCH)[number], wins: Win[], focused: string | null, mapOn: boolean) {
+  if (!b.kind || mapOn) return false;
+  const cur = b.kind === 'chart' ? activeChart() : wins.find((w) => w.kind === b.kind);
+  return !!cur && !!cur.max && !cur.min && focused === cur.id;
+}
 
 /** windows a top-bar button opened (they weren't open before): Home, or the button again, puts them away */
 const openedByBar = new Set<string>();
@@ -72,6 +96,7 @@ function goHome() {
  * back to its own spot.
  */
 function openFull(b: (typeof LAUNCH)[number]) {
+  closeFullMap(); // the window must not open hidden behind a full-screen map
   if (!b.kind) return execute(b.cmd);
   const s = workspace.get();
   const cur = b.kind === 'chart' ? activeChart() : s.wins.find((w) => w.kind === b.kind);
@@ -95,10 +120,10 @@ function UndoRedo() {
   return (
     <div className="undo-btns">
       <button disabled={!h.undo} onClick={doUndo} title={`Undo the last window change — brings back a closed window (${mac ? '⌘Z' : 'Ctrl+Z'})`}>
-        ↶
+        <IconArrowBackUp size={16} stroke={1.75} />
       </button>
       <button disabled={!h.redo} onClick={doRedo} title={`Redo (${mac ? '⇧⌘Z' : 'Ctrl+Y'})`}>
-        ↷
+        <IconArrowForwardUp size={16} stroke={1.75} />
       </button>
     </div>
   );
@@ -116,10 +141,13 @@ function DockChip({ win, dragging, onDown, swallowClick }: { win: Win; dragging:
       className={`launch-win ${dragging ? 'dragging' : ''}`}
       onPointerDown={onDown}
       onClickCapture={swallowClick}
-      onClick={() => focusWindow(win.id)}
-      title={`${KIND_LABEL[win.kind]} (minimized) — click it or its ✕ to put it back on the screen; drag to move it`}
+      onClick={() => {
+        closeFullMap();
+        focusWindow(win.id);
+      }}
+      title={`${KIND_LABEL[win.kind]} (tucked away) — click to put it back on the screen; drag to move it`}
     >
-      {name}
+      <span>{name}</span>
       {win.kind === 'chart' && t && <small className={dirClass(t.chgPct)}>{fmtPct(t.chgPct)}</small>}
       {last && (
         <small className={last.side === 'long' ? 'down' : 'up'}>
@@ -131,10 +159,11 @@ function DockChip({ win, dragging, onDown, swallowClick }: { win: Win; dragging:
         onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => {
           e.stopPropagation();
+          closeFullMap();
           focusWindow(win.id); // un-minimizes it, in its old place and size
         }}
       >
-        ✕
+        <IconX size={11} stroke={2.25} />
       </i>
     </button>
   );
@@ -194,6 +223,8 @@ const launchOrder = orderStore(
 function Launch() {
   const { order, dragging, box, onDown, swallowClick } = useReorder(launchOrder, 'cmd');
   const wins = useStore(workspace, (s) => s.wins);
+  const focused = useStore(workspace, (s) => s.focused);
+  const mapOn = useStore(fullMap, (s) => !!s.mode);
   const mins = wins.filter((w) => w.min);
   const key = mins.map((w) => w.id).join();
   // a newly minimized window joins the end of the row; windows that were closed leave the saved order
@@ -217,13 +248,15 @@ function Launch() {
           <button
             key={cmd}
             data-cmd={cmd}
-            className={dragging === cmd ? 'dragging' : ''}
+            className={`${b.kind ? '' : 'util'} ${isFull(b, wins, focused, mapOn) ? 'on' : ''} ${dragging === cmd ? 'dragging' : ''}`}
+            aria-label={b.label}
             onPointerDown={onDown(cmd)}
             onClickCapture={swallowClick}
             onClick={() => openFull(b)}
-            title={b.kind ? `${b.title}\nClick: full screen · click again: back · drag to move the button` : `${b.title}  —  ${b.cmd}\nDrag to move it`}
+            title={b.kind ? `${b.title}\nClick to fill the screen, again to put it back. Drag to reorder.` : `${b.title}\nDrag to reorder.`}
           >
-            {b.label}
+            <b.icon size={15} stroke={1.75} />
+            <span>{b.label}</span>
           </button>
         );
       })}
@@ -244,8 +277,14 @@ function TopBar() {
   const secs = useReorder(sectionOrder, 'sec');
   const SECTION: Record<Section, ReactElement> = {
     liq: (
-      <div className="top-liq" title="Liquidations of your watchlist coins in the last hour (Binance, Bybit, OKX)">
-        <span className="muted">LIQ 1H</span> <span className="down">L {fmtUsd(h1.long)}</span> <span className="up">S {fmtUsd(h1.short)}</span>
+      <div className="top-liq" title="Liquidated in the last hour, your watchlist coins (Binance, Bybit, OKX): longs wiped out in red, shorts in green">
+        <span className="top-liq-k">Liquidated 1h</span>
+        <span className="down">
+          <i>Longs</i> {fmtUsd(h1.long)}
+        </span>
+        <span className="up">
+          <i>Shorts</i> {fmtUsd(h1.short)}
+        </span>
       </div>
     ),
     undo: <UndoRedo />,
@@ -256,7 +295,9 @@ function TopBar() {
   return (
     <header className="top">
       <button className="brand" onClick={goHome} title="Home: back to your normal screen (closes the full-screen map and windows opened from the top bar, puts full-screen windows back)">
-        <span className="brand-mark">◆</span> CRAM<span className="brand-dim">TERMINAL</span>
+        <img className="brand-logo" src={`${import.meta.env.BASE_URL}icons/logo.svg`} alt="" draggable={false} />
+        <span className="brand-word">CRAM</span>
+        <span className="brand-dim">TERMINAL</span>
       </button>
       {/* every section can be dragged to another spot (grab it anywhere outside its buttons, or on them and move) */}
       <div className="top-secs" ref={secs.box}>
@@ -267,8 +308,11 @@ function TopBar() {
         ))}
       </div>
 
-      <div className="clock" title={`${up}/3 feeds connected`}>
-        <span className={`dot ${up === 3 ? 'ok' : up ? 'warn' : 'off'}`}>●</span>
+      <div
+        className="clock"
+        title={`Live data: ${up} of 3 feeds connected\nBinance ${conn.binance ? '✓' : '— reconnecting'}  ·  Bybit ${conn.bybit ? '✓' : '— reconnecting'}  ·  OKX ${conn.okx ? '✓' : '— reconnecting'}`}
+      >
+        <span className={`dot ${up === 3 ? 'ok' : up ? 'warn' : 'off'}`} />
         {new Date(now).toLocaleTimeString('en-GB')}
       </div>
     </header>
@@ -344,9 +388,16 @@ function Workspace() {
       <FullScreenMap />
       {wins.length === 0 && (
         <div className="ws-empty">
-          <div className="ws-empty-title">No windows open</div>
-          <div>
-            Type <code>BTC</code>, <code>HM</code>, <code>LIQ</code> or <code>RESET</code> — or use the buttons above.
+          <img src={`${import.meta.env.BASE_URL}icons/logo.svg`} alt="" width={56} height={56} draggable={false} />
+          <div className="ws-empty-title">Nothing open</div>
+          <div className="ws-empty-sub">Open a window from the top bar, or just start typing a coin name.</div>
+          <div className="ws-empty-actions">
+            <button className="btn primary" onClick={() => execute('BTC G')}>
+              Open a chart
+            </button>
+            <button className="btn" onClick={() => execute('RESET')}>
+              Default layout
+            </button>
           </div>
         </div>
       )}

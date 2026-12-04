@@ -18,7 +18,7 @@ interface Props {
 }
 
 /** Search every Binance USDT perp, ranked by 24h volume. */
-export function CoinSearch({ onPick, onClose, active = [], placeholder = 'Search coin — DOGE, PEPE, HYPE…', className = '', style, allowPairs = false }: Props) {
+export function CoinSearch({ onPick, onClose, active = [], placeholder = 'Search any coin, stock or index', className = '', style, allowPairs = false }: Props) {
   const [q, setQ] = useState('');
   const [sel, setSel] = useState(0);
   const all = useSearchable();
@@ -98,7 +98,10 @@ export function CoinSearch({ onPick, onClose, active = [], placeholder = 'Search
           );
         })}
       </div>
-      <div className="cmd-sugg-hint">↑↓ choose · Enter add · Esc close · {all.length} coins</div>
+      <div className="cmd-sugg-hint">
+        <kbd>↑</kbd>
+        <kbd>↓</kbd> choose <kbd>Enter</kbd> pick <kbd>Esc</kbd> close <span className="hint-end">{all.length} markets</span>
+      </div>
     </div>
   );
 }

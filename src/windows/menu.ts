@@ -39,7 +39,7 @@ export const doUndo = () => toast(undo() ? 'Undone' : 'Nothing to undo');
 export function closeWithUndo(id: string) {
   const w = workspace.get().wins.find((x) => x.id === id);
   closeWindow(id);
-  if (w) toast(`Closed ${describe(w)}`, { label: '↶ Undo', onClick: doUndo });
+  if (w) toast(`Closed ${describe(w)}`, { label: 'Undo', onClick: doUndo });
 }
 export const doRedo = () => toast(redo() ? 'Redone' : 'Nothing to redo');
 const doCopy = (w: Win) => {

@@ -1,3 +1,4 @@
+import { IconArrowBackUp, IconArrowsDiagonal, IconArrowsDiagonalMinimize2, IconChevronDown, IconMinus, IconRotate, IconX } from '@tabler/icons-react';
 import { useEffect, useRef, type ReactNode } from 'react';
 import { useStore } from '../lib/store';
 import { openMenu } from '../components/ContextMenu';
@@ -159,7 +160,7 @@ export function WindowFrame({ win, focused, code, title, toolbar, children, drag
           }}
         >
           {code}
-          <i>▾</i>
+          <IconChevronDown size={11} stroke={2.5} />
         </button>
         <span className="win-name">{title}</span>
         <div className="win-toolbar">{toolbar}</div>
@@ -168,20 +169,20 @@ export function WindowFrame({ win, focused, code, title, toolbar, children, drag
           title={canGoBack ? 'Back to how this window was before the reset' : 'Reset this window: default place, size and settings (click again to go back)'}
           onClick={() => resetWindow(win.id)}
         >
-          {canGoBack ? '↶' : '↺'}
+          {canGoBack ? <IconArrowBackUp size={14} stroke={1.75} /> : <IconRotate size={14} stroke={1.75} />}
         </button>
-        <button className="win-btn" title="Minimize to the top bar (or drag the title bar up onto it)" onClick={() => minimizeWindow(win.id)}>
-          –
+        <button className="win-btn" title="Tuck it into the top bar (or drag the title bar up onto it)" onClick={() => minimizeWindow(win.id)}>
+          <IconMinus size={14} stroke={1.75} />
         </button>
-        <button className="win-btn" title={win.max ? 'Restore' : 'Maximize (double-click title)'} onClick={() => updateWindow(win.id, { max: !win.max })}>
-          {win.max ? '❐' : '□'}
+        <button className="win-btn" title={win.max ? 'Back to its own size (double-click the title bar)' : 'Fill the screen (double-click the title bar)'} onClick={() => updateWindow(win.id, { max: !win.max })}>
+          {win.max ? <IconArrowsDiagonalMinimize2 size={14} stroke={1.75} /> : <IconArrowsDiagonal size={14} stroke={1.75} />}
         </button>
         <button
           className="win-btn close"
-          title={closeToBar ? 'Put it in the top bar (click it there to bring it back)' : 'Close'}
+          title={closeToBar ? 'Tuck it into the top bar (click it there to bring it back)' : 'Close (undo brings it back)'}
           onClick={() => (closeToBar ? minimizeWindow(win.id) : closeWithUndo(win.id))}
         >
-          ✕
+          <IconX size={14} stroke={1.75} />
         </button>
       </div>
       <div className={`win-body ${dragAnywhere ? 'drag-anywhere' : ''}`} onPointerDown={dragAnywhere ? (e) => startGesture(e, 'move', true) : undefined}>

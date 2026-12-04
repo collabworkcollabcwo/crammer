@@ -2,6 +2,7 @@ import { fmtPct, fmtPrice } from '../lib/format';
 import { market } from '../lib/market';
 import { coinsStore, getMyCoins, INTERVAL_LABEL, isCoin, isPair, meta, pairParts, parseInterval, type Coin, type Interval, resolveCoin, plainName, pairScale, ASSET_LABEL, searchRank } from '../lib/symbols';
 import { DEFAULT_INDICATORS, indLabel, knownSpecs, looksLikeIndicator, makeSpec, searchIndicators } from '../lib/indicators';
+import { closeFullMap } from './fullmap';
 import { activeChart, closeAll, closeWindow, focusedWindow, openWindow, resetLayout, setWinProps, showChart, tileWindows, workspace, type WinKind } from './workspace';
 
 export interface FnDef {
@@ -23,7 +24,7 @@ export const FUNCTIONS: FnDef[] = [
   { code: 'LIQ', aliases: ['LIQS', 'LQ', 'L'], kind: 'liq', desc: 'Live liquidations tape (Binance · Bybit · OKX)', example: 'LIQ' },
   { code: 'LM', aliases: ['LIQMAP', 'LIQHEAT', 'LH', 'LHM'], kind: 'liqmap', desc: 'Liquidation heatmap — where leveraged positions would get liquidated (estimate)', example: 'BTC LM', coin: true },
   { code: 'W', aliases: ['WATCH', 'QM', 'WL'], kind: 'watch', desc: 'Watchlist — price, 24h, funding, open interest', example: 'W' },
-  { code: 'HL', aliases: ['HYPE', 'HYPERLIQUID'], kind: 'hl', desc: 'Hyperliquid — markets now, trading next', example: 'HL' },
+  { code: 'HL', aliases: ['HYPE', 'HYPERLIQUID'], kind: 'hl', desc: 'Hyperliquid — live markets, funding and open interest', example: 'HL' },
   { code: 'HELP', aliases: ['?'], kind: 'help', desc: 'Command reference & shortcuts', example: 'HELP' },
   { code: 'TILE', aliases: ['GRID'], desc: 'Arrange all windows in a grid', example: 'TILE' },
   { code: 'RESET', aliases: ['DEFAULT', 'LAYOUT'], desc: 'Restore the default layout', example: 'RESET' },
@@ -90,7 +91,14 @@ export function toCoinOrPair(raw: string): Coin | null {
 }
 
 /** Run a command. Returns a short status message for the command bar. */
+/** Run what was typed (or a button's command). Whatever it opens is shown: a full-screen map in front of it steps aside. */
 export function execute(input: string): { ok: boolean; msg: string } {
+  const r = run(input);
+  if (r.ok) closeFullMap();
+  return r;
+}
+
+function run(input: string): { ok: boolean; msg: string } {
   // indicators: "200 ema", "RSI", "BTC SMA 50", "IND BB"
   const stripped = input.replace(/\b(IND|FX|INDICATORS?|STUDY)\b/gi, ' ').trim();
   if (looksLikeIndicator(stripped)) return addIndicatorCmd(stripped);

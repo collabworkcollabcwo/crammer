@@ -1,3 +1,4 @@
+import { IconFocusCentered, IconMathFunction, IconSearch, IconX } from '@tabler/icons-react';
 import { CandlestickSeries, ColorType, createChart, CrosshairMode, HistogramSeries, LineSeries, LineStyle, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts';
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { BINANCE_SPOT_WS, BINANCE_WS, fetchKlines, fetchPairKlines, pairCross, ratioCandle, sourceLabel, streamKlines, tradeTo1s, uses1sTrades, wsKlineToCandle, type Candle } from '../lib/binance';
@@ -499,7 +500,7 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
               setSearching(true);
             }}
           >
-            ⌕
+            <IconSearch size={18} stroke={2} />
           </button>
         </div>
         <div className="m-quote">
@@ -585,7 +586,7 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
                           removeIndicator(spec.id);
                         }}
                       >
-                        ✕
+                        <IconX size={11} stroke={2.5} />
                       </button>
                     </span>
                   );
@@ -594,7 +595,7 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
             )}
           </div>
         )}
-        {loading && !error && <div className="m-chart-cover">{loadingText(coin, waitNow)}</div>}
+        {loading && !error && <div className="m-chart-cover loading">{loadingText(coin, waitNow)}</div>}
         {error && <div className="m-chart-cover err">{error}</div>}
       </div>
 
@@ -606,7 +607,7 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
             setIndOpen(true);
           }}
         >
-          ƒx Indicators{specs.length > 0 && <em>{specs.length}</em>}
+          <IconMathFunction size={16} stroke={2} /> Indicators{specs.length > 0 && <em>{specs.length}</em>}
         </button>
         <button
           className="m-chip m-fit-btn"
@@ -616,7 +617,7 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
             fit();
           }}
         >
-          ⤢
+          <IconFocusCentered size={18} stroke={1.9} />
         </button>
       </div>
 
@@ -676,7 +677,7 @@ function IndicatorSheet({ active, onAdd, onRemove, onColor, onClose }: { active:
       <div className="m-sheet-head">
         <input
           className="m-search"
-          placeholder="Search — 200 ema, rsi, sma 50, bollinger, vwap, macd"
+          placeholder="Search: EMA 200, RSI, VWAP…"
           value={q}
           onChange={(e) => setQ(e.target.value)}
           onKeyDown={(e) => {
@@ -711,7 +712,10 @@ function IndicatorSheet({ active, onAdd, onRemove, onColor, onClose }: { active:
                 onRemove(a.id);
               }}
             >
-              {indLabel(a)} <i>✕</i>
+              {indLabel(a)}{' '}
+              <i>
+                <IconX size={11} stroke={2.5} />
+              </i>
             </button>
             </span>
           ))}

@@ -1,3 +1,4 @@
+import { IconX } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 import { cachedAbout, getAbout, type About } from '../lib/about';
 import { fmtCoinPrice, fmtPct, fmtUsd } from '../lib/format';
@@ -46,7 +47,7 @@ export function AboutPanel({ coin, onClose }: { coin: Coin; onClose: () => void 
           </span>
         </div>
         <button className="about-x" onClick={onClose} aria-label="Close">
-          ✕
+          <IconX size={14} stroke={1.75} />
         </button>
       </div>
 

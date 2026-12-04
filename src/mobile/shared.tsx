@@ -1,3 +1,4 @@
+import { IconStar, IconStarFilled } from '@tabler/icons-react';
 import { useMemo, useState } from 'react';
 import { useBack } from './back';
 import { CHANGE_TF_LABEL, CHANGE_TFS, type ChangeTf } from '../lib/changes';
@@ -66,7 +67,7 @@ export function Star({ coin }: { coin: Coin }) {
         else addMyCoin(coin);
       }}
     >
-      {on ? '★' : '☆'}
+      {on ? <IconStarFilled size={17} /> : <IconStar size={17} stroke={1.75} />}
     </span>
   );
 }
@@ -94,7 +95,7 @@ export function CoinSheet({ onPick, onClose }: { onPick: (c: Coin) => void; onCl
   return (
     <div className="m-sheet">
       <div className="m-sheet-head">
-        <input autoFocus className="m-search" placeholder="Search any coin — DOGE, PEPE, HYPE…" value={q} onChange={(e) => setQ(e.target.value)} enterKeyHint="search" autoCapitalize="characters" autoCorrect="off" spellCheck={false} />
+        <input autoFocus className="m-search" placeholder="Search any coin: DOGE, PEPE, HYPE…" value={q} onChange={(e) => setQ(e.target.value)} enterKeyHint="search" autoCapitalize="characters" autoCorrect="off" spellCheck={false} />
         <button className="m-sheet-close" onClick={onClose}>
           Cancel
         </button>

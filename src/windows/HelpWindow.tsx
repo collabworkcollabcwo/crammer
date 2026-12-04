@@ -2,74 +2,94 @@ import { FUNCTIONS, execute } from './commands';
 import { WindowFrame } from './WindowFrame';
 import type { Win } from './workspace';
 
+const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
+
 export function HelpWindow({ win, focused }: { win: Win; focused: boolean }) {
   return (
-    <WindowFrame win={win} focused={focused} code="?" title="Help · commands">
+    <WindowFrame win={win} focused={focused} code="?" title="Help">
       <div className="help">
-        <p>
-          Just start typing — the command line catches every keystroke. Write a <b>coin</b>, a <b>function</b>, and optionally a <b>timeframe</b>, in any order. Click any
-          example to run it.
+        <p className="help-lead">
+          Just start typing — the command line catches every key. Write a <b>coin</b>, a <b>command</b> and, if you like, a <b>timeframe</b>, in any order.
         </p>
+
+        <h4>Commands</h4>
         <table className="wl help-table">
           <tbody>
             {FUNCTIONS.map((f) => (
-              <tr key={f.code} onClick={() => execute(f.example)} title={`Run: ${f.example}`}>
+              <tr key={f.code} onClick={() => execute(f.example)} title={`Run it: ${f.example}`}>
                 <td>
-                  <b className="accent">{f.code}</b>
+                  <code>{f.code}</code>
                 </td>
-                <td className="muted small">{f.aliases.join(' ')}</td>
                 <td>{f.desc}</td>
-                <td>
-                  <code>{f.example}</code>
+                <td className="help-ex">
+                  <span>{f.example}</span>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
-        <h4>Shortcuts</h4>
+
+        <h4>Getting around</h4>
         <ul>
           <li>
-            <code>BTC</code> / <code>ETH</code> / <code>SOL</code> — switch the current chart to that coin · <code>SOL NEW</code> — open it in another window
+            The buttons in the top bar open a window across the whole screen; press the same button again to put it back. <b>CRAM TERMINAL</b> on the far left is Home.
           </li>
           <li>
-            Indicators: click <b className="accent">ƒx Indicators</b> on a chart and search, or type <code>200 EMA</code>, <code>SMA 50</code>, <code>RSI</code>, <code>BB</code>,{' '}
-            <code>VWAP</code>, <code>MACD</code>. Remove one with ✕ in the chart legend.
+            Drag a window by its title bar, resize it from any edge, double-click the title bar to fill the screen. Drag it up onto the top bar to tuck it away as a button.
+          </li>
+          <li>Drag anything in the top bar sideways to put it where you want it. The order is remembered.</li>
+          <li>
+            <b>Crypto map</b> and <b>Stock map</b> turn the whole screen into one heatmap. Click again, or press <kbd>Esc</kbd>, to go back.
           </li>
           <li>
-            <code>4H</code> on its own — change the focused chart's timeframe (1S, 1, 5, 15, 1H, 4H, D, 1W)
+            <kbd>{MAC ? '⌘K' : 'Ctrl K'}</kbd> or <kbd>/</kbd> jumps to the command line. <kbd>↑</kbd> on an empty line walks back through what you typed. <kbd>Tab</kbd> completes.
           </li>
           <li>
-            <code>⌘K</code> or <code>/</code> — focus the command line · <code>↑</code> on an empty line — command history · <code>Tab</code> — autocomplete
+            <kbd>{MAC ? '⌘Z' : 'Ctrl Z'}</kbd> undoes the last window change, including a window you closed.
           </li>
-          <li>Drag a title bar to move · drag an edge to resize · double-click a title to maximize · windows snap to the edges</li>
-          <li>
-            <b className="accent">⌕ Add coin</b> in the top bar adds any Binance crypto perp (hover a coin there and click ✕ to remove it). Type any coin name, e.g. <code>DOGE</code>, to chart it.
-          </li>
-          <li>
-            Any coin works — type its name (<code>DOGE</code>, <code>PEPE</code>…) and pick from the list. Pairs too: <code>ETH BTC</code>, <code>SOL/ETH</code>,{' '}
-            <code>ZEC SOL 4H</code> chart one coin priced in another.
-          </li>
-          <li>
-            <code>HM</code> — the heatmap is always squares: pick <b>Gainers</b>, <b>Losers</b>, <b>Volume</b> (money traded), <b>Top coins</b> or <b>Liquidations</b> on top, and the
-            timeframe (5m → 24H) underneath.
-          </li>
-          <li>
-            Liquidations on the chart: in the <b>LIQ</b> window click ★ on a row to draw that one as a line, or switch <b className="accent">ON CHART</b> on to draw them all
-            (≥ $100K–$1M).
-          </li>
-          <li>The watchlist only holds the coins you add — use its “Search / add coin” button.</li>
-          <li>Click a coin anywhere to show it on the current chart · shift-click opens a new chart window</li>
-          <li>The browser tab title shows the live price of the coin on your current chart</li>
-          <li>Your layout is saved automatically. Type <code>RESET</code> to get the default one back.</li>
+          <li>Your layout saves itself. The Reset button in the top bar brings the default one back.</li>
         </ul>
-        <h4>Colors</h4>
+
+        <h4>Charts</h4>
         <ul>
           <li>
-            <span className="up">▲ green</span> = up / shorts liquidated · <span className="down">▼ red</span> = down / longs liquidated
+            Type any name — <code>DOGE</code>, <code>NVDA</code>, <code>GOLD</code> — to put it on the chart. <code>SOL NEW</code> opens it in another window.
           </li>
-          <li>Chart volume bars: bright = good volume (≥ 1.3× average), faded = thin volume (&lt; 0.7×)</li>
+          <li>
+            Two names make a pair: <code>ETH BTC</code> or <code>SOL/ETH</code> charts one priced in the other.
+          </li>
+          <li>
+            A timeframe on its own, like <code>4H</code>, changes the chart you are on.
+          </li>
+          <li>
+            Indicators: press <b>Indicators</b> on the chart, or type <code>EMA 200</code>, <code>RSI</code>, <code>BB</code>, <code>VWAP</code>, <code>MACD</code>. Click an indicator's name on the chart
+            to change its length or colour.
+          </li>
+          <li>Click a coin anywhere to show it on the chart. Shift-click opens a new chart. Right-click gives more, including a new browser tab.</li>
+          <li>On US stocks, the button in the chart's bottom-right corner shows the session (premarket, open, after-hours) and draws the live extended-hours price.</li>
         </ul>
-        <p className="muted small">Data: Binance USDⓈ-M perps (prices, candles, funding, OI; 1s candles come from Binance spot since futures has none) · liquidations from Binance, Bybit, OKX · Hyperliquid public API.</p>
+
+        <h4>Lists and liquidations</h4>
+        <ul>
+          <li>The watchlist holds only the coins you add: use its Add coin button. Drag a row to reorder.</li>
+          <li>
+            In Liquidations, the star on a row draws that one on the chart; <b>On chart</b> draws them all.
+          </li>
+          <li>The Heatmap button shows where leveraged positions would be liquidated. It is an estimate built from open interest, not exchange data.</li>
+        </ul>
+
+        <h4>Colours</h4>
+        <ul>
+          <li>
+            <span className="up">Green</span> is up, or shorts liquidated. <span className="down">Red</span> is down, or longs liquidated.
+          </li>
+          <li>Chart volume bars: bright is strong volume (1.3× the average or more), faded is thin (under 0.7×).</li>
+        </ul>
+
+        <p className="help-foot">
+          Prices, candles, funding and open interest come from Binance (futures or spot, your choice in the top bar), with Bybit, Hyperliquid and OKX for what Binance doesn't list.
+          Liquidations are from Binance, Bybit and OKX.
+        </p>
       </div>
     </WindowFrame>
   );

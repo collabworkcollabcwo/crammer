@@ -1,3 +1,4 @@
+import { IconSearch } from '@tabler/icons-react';
 import { useEffect, useMemo, useState } from 'react';
 import { CHANGE_TF_LABEL, changePct, ensureChanges, keepVolumesFresh, useChangesProgress, volumeOver, type ChangeTf } from '../lib/changes';
 import { fmtPrice, fmtUsd } from '../lib/format';
@@ -11,7 +12,7 @@ import { Chips, CoinSheet, Pct, Star, tap, TfChips } from './shared';
 
 type List = 'watch' | 'gainers' | 'losers' | 'volume' | 'top';
 const LISTS: { id: List; label: string }[] = [
-  { id: 'watch', label: '★ Watchlist' },
+  { id: 'watch', label: 'Watchlist' },
   { id: 'gainers', label: 'Gainers' },
   { id: 'losers', label: 'Losers' },
   { id: 'volume', label: 'Volume' },
@@ -71,7 +72,7 @@ export function Markets({ onOpen }: { onOpen: (c: Coin) => void }) {
             setSearching(true);
           }}
         >
-          ⌕ Search any coin
+          <IconSearch size={16} stroke={2} /> Search any coin
         </button>
       </header>
       <Chips options={LISTS} value={list} onChange={setList} />
@@ -81,7 +82,7 @@ export function Markets({ onOpen }: { onOpen: (c: Coin) => void }) {
         {coins.length === 0 && (
           <div className="m-empty">
             {list === 'watch'
-              ? 'Your watchlist is empty — tap ☆ on any coin to add it.'
+              ? 'Your watchlist is empty — tap the star on any coin to add it.'
               : loadingTf
                 ? `Loading ${tfName} data for every coin… ${progress.loaded}/${progress.total || '…'}`
                 : Object.keys(tickers).length === 0

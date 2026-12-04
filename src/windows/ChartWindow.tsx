@@ -10,6 +10,7 @@ import {
   type ISeriesApi,
   type UTCTimestamp,
 } from 'lightweight-charts';
+import { IconFocusCentered, IconMathFunction, IconPencil, IconSearch, IconX } from '@tabler/icons-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { BINANCE_SPOT_WS, BINANCE_WS, fetchKlines, fetchPairKlines, pairCross, ratioCandle, sourceLabel, streamKlines, tradeTo1s, uses1sTrades, wsKlineToCandle, type Candle, getPriceSource, onPriceSource } from '../lib/binance';
 import { fmtPct, fmtPrice, fmtTime, fmtUsd } from '../lib/format';
@@ -693,8 +694,8 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
             {c}
           </button>
         ))}
-        <button className={coinSearch ? 'on' : ''} onClick={() => setCoinSearch((v) => !v)} title="Chart any coin — or two at once: ETHSOL, PEPE FARTCOIN">
-          ⌕
+        <button className={coinSearch ? 'on' : ''} onClick={() => setCoinSearch((v) => !v)} title="Search: chart any coin — or two at once: ETHSOL, PEPE FARTCOIN">
+          <IconSearch size={12} stroke={2.25} />
         </button>
       </div>
       <div className="seg">
@@ -725,13 +726,13 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
           title="Re-centre the chart on the latest price"
           onClick={fit}
         >
-          ⤢
+          <IconFocusCentered size={13} stroke={2} />
         </button>
-        <button className={`draw-btn ${drawOpen ? 'on' : ''}`} onClick={() => setDrawOpen(!drawOpen)} title="Drawing tools — TradingView-style toolbar on the left of the chart">
-          ✎ Draw
+        <button className={`draw-btn ${drawOpen ? 'on' : ''}`} onClick={() => setDrawOpen(!drawOpen)} title="Drawing tools: lines, levels, shapes and notes, in a toolbar on the left of the chart">
+          <IconPencil size={12} stroke={2} /> Draw
         </button>
         <button className={`ind-btn ${searchOpen ? 'on' : ''}`} onClick={() => setSearchOpen((v) => !v)} title="Add indicators — EMA, SMA, RSI, Bollinger, VWAP, MACD">
-          ƒx Indicators
+          <IconMathFunction size={13} stroke={2} /> Indicators
         </button>
       </div>
     </>
@@ -834,7 +835,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
                       </button>
                       <b>{v == null ? '' : isPrice ? fmtPrice(coin, v) : v.toFixed(spec.type === 'rsi' ? 1 : 2)}</b>
                       <button className="ind-x" title="Remove" onClick={() => setSpecs(specs.filter((x) => x.id !== spec.id))}>
-                        ✕
+                        <IconX size={10} stroke={2.5} />
                       </button>
                     </span>
                   );
@@ -846,7 +847,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
         {coinSearch && (
           <CoinSearch
             className="chart-coin-pop"
-            placeholder="Any coin, or two: ETHSOL · PEPE FARTCOIN · BONK/PEPE"
+            placeholder="Any coin, or two for a pair: ETH SOL"
             allowPairs
             active={[coin]}
             onPick={(c) => {
@@ -883,7 +884,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
         )}
         {searchOpen && <IndicatorSearch active={specs} onAdd={addIndicator} onRemove={(id) => setSpecs(specs.filter((x) => x.id !== id))} onClose={() => setSearchOpen(false)} />}
         {sessionAsset && <MarketSessionButton on={!!win.props.sessions} tfOk={sessionTf} onToggle={() => setWinProps(win.id, { sessions: !win.props.sessions })} />}
-        {loading && !error && <div className="chart-overlay">{loadingText(coin, waitNow)}</div>}
+        {loading && !error && <div className="chart-overlay loading">{loadingText(coin, waitNow)}</div>}
         {error && <div className="chart-overlay err">{error}</div>}
       </div>
     </WindowFrame>
@@ -993,7 +994,7 @@ function IndicatorSearch({ active, onAdd, onRemove, onClose }: { active: IndSpec
       <input
         autoFocus
         className="ind-input"
-        placeholder="Search — 200 ema, rsi, sma 50, bollinger, vwap, macd"
+        placeholder="Search indicators: EMA 200, RSI, VWAP…"
         value={q}
         onChange={(e) => {
           setQ(e.target.value);
@@ -1037,7 +1038,7 @@ function IndicatorSearch({ active, onAdd, onRemove, onClose }: { active: IndSpec
             <span key={a.id} className="ind-tag" style={{ borderColor: a.color, color: a.color }}>
               {indLabel(a)}
               <button className="ind-x" onClick={() => onRemove(a.id)} title="Remove">
-                ✕
+                <IconX size={10} stroke={2.5} />
               </button>
             </span>
           ))}

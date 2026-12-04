@@ -1,3 +1,4 @@
+import { IconPlus, IconX } from '@tabler/icons-react';
 import { useRef, useState, type CSSProperties } from 'react';
 import { CoinSearch } from '../components/CoinSearch';
 import { arrow, dirClass, fmtPct, fmtPrice, fmtUsd } from '../lib/format';
@@ -74,7 +75,7 @@ export function WatchlistWindow({ win, focused }: { win: Win; focused: boolean }
           setAdding({ position: 'fixed', top: r.bottom + 6, left: Math.max(8, Math.min(r.left, window.innerWidth - 486)) });
         }}
       >
-        ⌕ Search / add coin
+        <IconPlus size={12} stroke={2.5} /> Add coin
       </button>
     </div>
   );
@@ -139,7 +140,7 @@ export function WatchlistWindow({ win, focused }: { win: Win; focused: boolean }
                           removeMyCoin(coin);
                         }}
                       >
-                        ✕
+                        <IconX size={11} stroke={2.25} />
                       </button>
                     )}
                     <span className="wl-grip" aria-hidden="true">
@@ -182,7 +183,7 @@ export function WatchlistWindow({ win, focused }: { win: Win; focused: boolean }
             })}
           </tbody>
         </table>
-        <div className="wl-hint muted">Only the coins you add show here. Use “Search / add coin” to add any of them.</div>
+        <div className="wl-hint muted">Your watchlist holds only the coins you add. Drag a row to reorder, click one to chart it.</div>
       </div>
     </WindowFrame>
   );
