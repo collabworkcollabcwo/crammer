@@ -84,8 +84,9 @@ function rescale(from: { w: number; h: number }) {
     wins: st.wins.map((win) => {
       const g = snap.geom.get(win.id);
       if (!g || win.max) return win;
-      const [mw, mh] = MIN[win.kind];
-      return { ...win, x: Math.round(g.x * sx), y: Math.round(g.y * sy), w: Math.max(mw, Math.round(g.w * sx)), h: Math.max(mh, Math.round(g.h * sy)) };
+      // Shrinking goes below a window's usual smallest size (that limit is for resizing by hand): holding
+      // a window at it while its neighbours keep shrinking would push it on top of them.
+      return { ...win, x: Math.round(g.x * sx), y: Math.round(g.y * sy), w: Math.max(SCALE_FLOOR[0], Math.round(g.w * sx)), h: Math.max(SCALE_FLOOR[1], Math.round(g.h * sy)) };
     }),
   }));
   scaling = false;
@@ -141,6 +142,8 @@ const MIN: Record<WinKind, [number, number]> = {
   help: [380, 280],
 };
 export const minSize = (k: WinKind) => MIN[k];
+/** the smallest a window gets when the whole layout shrinks with the browser window */
+const SCALE_FLOOR: [number, number] = [150, 84];
 
 let seq = 0;
 const newId = () => `w${Date.now().toString(36)}${(seq++).toString(36)}`;

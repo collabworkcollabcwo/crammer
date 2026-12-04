@@ -5087,3 +5087,100 @@ span.pin.on,
     display: none;
   }
 }
+
+/* ---------- a window too narrow for its title bar: the controls get their own row ---------- */
+/* (before, they slid out of sight to the right, where nothing showed they were there) */
+.win-title.two-rows {
+  height: auto;
+  min-height: 34px;
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+/* the chip keeps its size; its margin keeps the first row as tall as a normal title bar */
+.win-title.two-rows .win-code {
+  margin: 7px 0;
+}
+.win-title.two-rows .win-name {
+  flex: 0 1 auto;
+}
+.win-title.two-rows .win-btn.reset {
+  margin-left: auto;
+}
+.win-title.two-rows .win-toolbar {
+  order: 10;
+  /* right across the bar, over its own side padding */
+  flex: 0 0 calc(100% + 12px);
+  box-sizing: border-box;
+  margin: 0 -5px 0 -7px;
+  padding: 4px 7px 5px;
+  flex-wrap: wrap;
+  row-gap: 4px;
+  overflow: visible;
+  border-top: 1px solid var(--line);
+  cursor: default;
+}
+
+/* ---------- a short chart: the drawing tools squeeze together instead of running off the bottom ---------- */
+.dt-bar > .dt-btn,
+.dt-bar > .dt-group {
+  flex: 0 1 30px;
+  height: auto;
+  min-height: 16px;
+}
+.dt-group > .dt-btn {
+  height: auto;
+}
+.dt-sep {
+  flex-shrink: 1;
+  margin: min(4px, 0.6vh) 0;
+}
+
+/* ---------- watchlist: columns a narrow window gives up (see DROP_ORDER in WatchlistWindow) ---------- */
+.wl[data-drop~='9'] :is(th, td):nth-child(9),
+.wl[data-drop~='8'] :is(th, td):nth-child(8),
+.wl[data-drop~='7'] :is(th, td):nth-child(7),
+.wl[data-drop~='6'] :is(th, td):nth-child(6),
+.wl[data-drop~='5'] :is(th, td):nth-child(5),
+.wl[data-drop~='4'] :is(th, td):nth-child(4) {
+  display: none;
+}
+
+/* ---------- heatmap footer: the colour keys stay whole on one line; only the long note gives way ---------- */
+.map-legend > :not(.map-note) {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.map-legend > .map-note {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* ---------- a very short chart: the drawing tools stand in two columns, so the last ones stay in reach ---------- */
+.chart-wrap {
+  container: chart / size;
+}
+@container chart (max-height: 300px) {
+  .dt-bar {
+    width: 72px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    grid-auto-rows: minmax(0, 30px);
+    align-content: start;
+    justify-items: center;
+    gap: 1px 0;
+  }
+  .dt-bar > .dt-sep {
+    display: none;
+  }
+  .dt-bar > .dt-btn,
+  .dt-bar > .dt-group {
+    height: 100%;
+    min-height: 0;
+  }
+  .chart-wrap.drawing-open .chart-el {
+    left: 72px;
+  }
+  .chart-wrap.drawing-open .chart-legend {
+    left: 80px;
+  }
+}

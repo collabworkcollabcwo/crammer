@@ -1,5 +1,5 @@
 import { IconPlus, IconX } from '@tabler/icons-react';
-import { useRef, useState, type CSSProperties } from 'react';
+import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { CoinSearch } from '../components/CoinSearch';
 import { arrow, dirClass, fmtPct, fmtPrice, fmtUsd } from '../lib/format';
 import { useNow } from '../lib/hooks';
@@ -9,6 +9,9 @@ import { useStore } from '../lib/store';
 import { addMyCoin, getMyCoins, meta, moveMyCoin, removeMyCoin, useMyCoins, type Coin } from '../lib/symbols';
 import { WindowFrame } from './WindowFrame';
 import { showChart, type Win } from './workspace';
+
+/** columns a narrow window gives up, least important first (counted from 1: Liq, Open int., range, Funding, Mkt cap, 24h vol) */
+const DROP_ORDER = [9, 8, 5, 7, 4, 6];
 
 /** Your coins only — add any coin with the search, remove with ✕, drag a row up or down to reorder. */
 export function WatchlistWindow({ win, focused }: { win: Win; focused: boolean }) {
@@ -22,6 +25,31 @@ export function WatchlistWindow({ win, focused }: { win: Win; focused: boolean }
   const [dragging, setDragging] = useState<Coin | null>(null);
   /** a drag that just ended mustn't also click the row (that would open its chart) */
   const justDragged = useRef(false);
+
+  // A window too narrow for every column shows fewer of them, whole, instead of cutting one in half
+  // at the edge with the rest out of sight.
+  const wrap = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = wrap.current;
+    const table = el?.querySelector('table');
+    if (!el || !table) return;
+    const fit = () => {
+      table.dataset.drop = ''; // measured with every column showing
+      const widths = [...table.querySelectorAll<HTMLElement>('thead th')].map((th) => th.offsetWidth);
+      let total = widths.reduce((a, b) => a + b, 0);
+      const out: number[] = [];
+      for (const col of DROP_ORDER) {
+        if (total <= el.clientWidth + 0.5) break;
+        total -= widths[col - 1] ?? 0;
+        out.push(col);
+      }
+      table.dataset.drop = out.join(' ');
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [myCoins.join(',')]);
 
   /** press a row and move it up or down: it takes its new spot as the pointer passes the others' middles */
   const startDrag = (coin: Coin) => (e: React.PointerEvent) => {
@@ -93,7 +121,7 @@ export function WatchlistWindow({ win, focused }: { win: Win; focused: boolean }
           onClose={() => setAdding(null)}
         />
       )}
-      <div className="wl-wrap">
+      <div className="wl-wrap" ref={wrap}>
         <table className="wl">
           <thead>
             <tr>

@@ -8,7 +8,7 @@ import { startMcap } from './mcap';
 import { useMemo } from 'react';
 import { createStore, useStore } from './store';
 import { bybitSymbolFor, coinForOkxBase, coinsStore, getMyCoins, loadOkxContracts, loadUniverse, meta, okxBaseFor, okxContractSize, pairParts, type Coin, pairScale, coinOfBybitSymbol } from './symbols';
-import { reconnectingWs } from './ws';
+import { onWake, reconnectingWs } from './ws';
 
 export interface Ticker {
   last: number;
@@ -168,6 +168,8 @@ function startBinance() {
   const streams = ['!miniTicker@arr', '!markPrice@arr@1s', '!forceOrder@arr'].join('/');
   return reconnectingWs({
     url: `${BINANCE_WS}?streams=${streams}`,
+    // every market's price arrives once a second: ten silent seconds mean the connection is dead
+    quietMs: 10_000,
     onStatus: (up) => market.set((s) => ({ conn: { ...s.conn, binance: up } })),
     onMessage: (m) => {
       const { stream, data } = m;
@@ -234,6 +236,7 @@ function syncSpotAll() {
   }
   spotAllStop = reconnectingWs({
     url: `${BINANCE_SPOT_WS}?streams=!miniTicker@arr`,
+    quietMs: 10_000,
     onMessage: (m) => {
       const arr = Array.isArray(m.data) ? m.data : m.data ? [m.data] : [];
       if (!arr.length || getPriceSource() !== 'spot') return;
@@ -609,16 +612,28 @@ async function pollOi() {
   );
 }
 
-/** One REST call for every perp's 24h stats, so prices show before the websocket's first tick. */
-async function seedTickers() {
+/**
+ * One REST call for every perp's 24h stats, so prices show before the websocket's first tick.
+ * `unchanged`: the tickers as they were a moment ago. Coins still showing exactly those are replaced
+ * too: the live stream only repeats a coin when it trades, so after the app has been asleep a quiet coin
+ * would otherwise keep its old price and 24h %.
+ */
+async function seedTickers(unchanged?: MarketState['tickers']) {
   try {
     const res = await binanceFetch('https://fapi.binance.com/fapi/v1/ticker/24hr');
     const rows = (await res.json()) as { symbol: string; lastPrice: string; openPrice: string; highPrice: string; lowPrice: string; priceChangePercent: string; quoteVolume: string }[];
+    if (!Array.isArray(rows)) return;
     market.set((s) => {
       const tickers = { ...s.tickers };
       for (const r of rows) {
         const coin = binToCoin(r.symbol);
-        if (!coin || tickers[coin]) continue;
+        if (!coin) continue;
+        const prev = tickers[coin];
+        if (prev) {
+          if (!unchanged || prev !== unchanged[coin]) continue;
+          // in SPOT mode these coins take their numbers from the spot feed, not from futures
+          if (spotMode(r.symbol)) continue;
+        }
         tickers[coin] = { last: +r.lastPrice, open24: +r.openPrice, high24: +r.highPrice, low24: +r.lowPrice, chgPct: +r.priceChangePercent, quoteVol24: +r.quoteVolume, tick: 0, ts: Date.now() };
       }
       return { tickers };
@@ -657,6 +672,13 @@ export function startMarket() {
   restoreLiqs();
   seedTickers();
   startBinance();
+  // back from sleep or the background: give the streams a moment to catch up, then refresh whatever
+  // they have not touched (see seedTickers)
+  onWake((awayMs) => {
+    if (awayMs && awayMs < 60_000) return;
+    const before = market.get().tickers;
+    setTimeout(() => seedTickers(before), 3000);
+  });
   // Bybit liquidations once Bybit's own list of contracts is known (see bybitSymbolFor)
   let stopBybit: () => void = () => {};
   universeReady.then(() => {
