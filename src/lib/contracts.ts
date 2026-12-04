@@ -91,6 +91,13 @@ function resolve(coin: Coin, price: number | null | undefined): { ca: Contract |
   return { ca: null, ask: id && listDone ? id : undefined };
 }
 
+/**
+ * Some "addresses" on CoinGecko are not contracts: a Cosmos coin seen from another chain (ibc/…) or its
+ * unit name (uusd), an inscription on Bitcoin, a chain's built-in system address, NEO's own two assets.
+ * (The same test is in scripts/contracts.mjs, which builds the list.)
+ */
+const notContract = (chain: string, a: string) => /^ibc\//.test(a) || /^u[a-z]{2,}$/.test(a) || /^0x0{30,}/.test(a) || chain === 'ordinals' || (chain === 'neo' && !a.startsWith('0x'));
+
 const asking = new Set<string>();
 let quietUntil = 0;
 /** One look at CoinGecko's page for the coin: its home chain and its address there. */
@@ -111,7 +118,7 @@ async function lookUp(base: string, id: string) {
       const chain = d.asset_platform_id;
       const address = chain ? d.contract_address || d.platforms?.[chain] : undefined;
       // a chain's own coin is "on" its own chain (SUI on sui): that is not a contract to paste anywhere
-      if (chain && address && chain !== id) entry = { id, chain, address, at: Date.now() };
+      if (chain && address && chain !== id && !notContract(chain, address)) entry = { id, chain, address, at: Date.now() };
     }
     const looked = { ...store.get().looked, [base]: entry };
     store.set({ looked });
