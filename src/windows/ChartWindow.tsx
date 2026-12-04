@@ -28,6 +28,8 @@ import { marketCap, useSupply } from '../lib/mcap';
 import { reconnectingWs } from '../lib/ws';
 import { coinsStore, INTERVAL_LABEL, INTERVAL_MS, INTERVALS, isSpotInterval, meta as coinMeta, pairParts, useMyCoins, type Coin, type Interval, isBybitSymbol, pairScale, plainName, isPair } from '../lib/symbols';
 import { CoinSearch } from '../components/CoinSearch';
+import { toast } from '../components/ContextMenu';
+import { CopyCA } from '../components/CopyCA';
 import { alpha, BG, BORDER, DOWN, GRID, MONO, MUTED, toChartTime, UP } from '../lib/theme';
 import { computeIndicator, DEFAULT_INDICATORS, IND_DEFS, indLabel, knownSpecs, makeSpec, PALETTE, searchIndicators, type IndSpec, type IndType, saveDefaultIndicators, resetDefaultIndicators } from '../lib/indicators';
 import { LOOKBACK, VERDICT_INFO, verdictText, verdictTone, volumeStats, type VolStat } from '../lib/volume';
@@ -745,6 +747,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
       title={
         <>
           <b>{coin}</b>
+          <CopyCA key={coin} coin={coin} price={ticker?.last} onCopied={(chain) => toast(`${plainName(coin)} contract address copied · ${chain}`)} />
           <span className={`win-px ${ticker && ticker.chgPct >= 0 ? 'up' : 'down'}`}>{fmtPrice(coin, ticker?.last)}</span>
           <span className={ticker && ticker.chgPct >= 0 ? 'up' : 'down'}>{fmtPct(ticker?.chgPct)}</span>
           {mcap != null && (

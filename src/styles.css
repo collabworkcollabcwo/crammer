@@ -3329,3 +3329,33 @@ b.mkt-regular {
     left: 80px;
   }
 }
+
+/* ---------- copy a coin's contract address (the address itself is never shown) ---------- */
+.ca-copy {
+  flex: none;
+  align-self: center;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin: 0 -4px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.ca-copy svg {
+  display: block;
+}
+.ca-copy:hover {
+  background: var(--line);
+  color: var(--bright);
+}
+.ca-copy.done {
+  color: var(--up);
+}
+.ca-copy.failed {
+  color: var(--down);
+}
