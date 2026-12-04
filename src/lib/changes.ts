@@ -2,7 +2,7 @@
  * % change and $ volume over short windows (5m / 15m / 1h / 4h) for every liquid coin.
  *
  * Binance only streams 24h numbers for all markets, so for shorter windows we keep our own history
- * per coin, seeded from klines: 1m bars for the last 20 minutes and 5m bars for the last ~4 hours.
+ * per coin, seeded from klines: 1m bars for the last hour and a half and 5m bars for the last ~4 hours.
  * Prices are then extended with a live sample every 15 seconds from the ticker stream; volumes are
  * refreshed from klines once a minute while a volume view is open.
  * Loading starts with the app (ensureChanges), so switching a map to 5m / 1H / 4H is instant.
@@ -11,7 +11,7 @@ import { binanceFetch } from './binanceGate';
 import { market, type Ticker } from './market';
 import { MOVER_MIN_VOL, NOT_MOVERS } from './movers';
 import { createStore, useStore } from './store';
-import { coinsStore, meta, type Coin } from './symbols';
+import { coinsStore, getMyCoins, meta, type Coin } from './symbols';
 
 export type ChangeTf = '5m' | '15m' | '1h' | '4h' | '24h';
 export const CHANGE_TFS: ChangeTf[] = ['5m', '15m', '1h', '4h', '24h'];
@@ -23,7 +23,8 @@ export const CHANGE_CAP: Record<ChangeTf, number> = { '5m': 3, '15m': 5, '1h': 8
 type BarKind = '1m' | '5m';
 /** which bars a window is summed from, and how many of them */
 const VOL_SRC: Record<Exclude<ChangeTf, '24h'>, [BarKind, number]> = { '5m': ['1m', 5], '15m': ['1m', 15], '1h': ['5m', 12], '4h': ['5m', 48] };
-const BAR_LIMIT: Record<BarKind, number> = { '1m': 21, '5m': 50 };
+// 99 is the most bars Binance gives for the price of one request, so the last hour and a half is known to the minute
+const BAR_LIMIT: Record<BarKind, number> = { '1m': 99, '5m': 50 };
 
 interface Bars {
   t: number[]; // bar open time, ascending
@@ -45,7 +46,19 @@ const KEEP_MS = 4 * 3_600_000 + 20 * 60_000;
 const SAMPLE_MS = 15_000;
 const BATCH = 40; // Binance serves these over one multiplexed connection, so wide batches are cheap
 
-function priceAt(s: Series, t: number): number | null {
+/**
+ * How much older than the wanted moment a remembered price may be and still stand in for it: the history
+ * has a point every 15 seconds to a minute for the last hour and a half and every 5 minutes before that.
+ * Anything older is a hole (the app was asleep or in the background, nothing was recorded): the change is
+ * then unknown until the history is filled again. It must never be measured from before the hole, which
+ * would show, say, a 3-hour move under "1H".
+ */
+const REF_SLACK: Record<Exclude<ChangeTf, '24h'>, number> = { '5m': 75_000, '15m': 75_000, '1h': 75_000, '4h': 6 * 60_000 };
+/** two remembered prices this close together are joined by a straight line */
+const JOIN_MS = 6 * 60_000;
+
+/** The price at a moment: between two remembered prices it is read off the line joining them. */
+function priceAt(s: Series, t: number, slack: number): number | null {
   if (!s.t.length || s.t[0] > t) return null;
   let lo = 0;
   let hi = s.t.length - 1;
@@ -54,7 +67,11 @@ function priceAt(s: Series, t: number): number | null {
     if (s.t[mid] <= t) lo = mid;
     else hi = mid - 1;
   }
-  return s.p[lo];
+  const t0 = s.t[lo];
+  const t1 = s.t[lo + 1];
+  // "1H" measured from the last 5-minute mark before that moment would really be a 60 to 65 minute move
+  if (t1 > t0 && t1 - t0 <= JOIN_MS) return s.p[lo] + ((s.p[lo + 1] - s.p[lo]) * (t - t0)) / (t1 - t0);
+  return t - t0 > slack ? null : s.p[lo];
 }
 
 /** % change of a coin over a window; null while its history hasn't loaded. */
@@ -63,7 +80,7 @@ export function changePct(coin: Coin, tf: ChangeTf, ticker: Ticker | undefined):
   if (tf === '24h') return ticker.chgPct;
   const s = series.get(coin);
   if (!s) return null;
-  const ref = priceAt(s, Date.now() - TF_MS[tf]);
+  const ref = priceAt(s, Date.now() - TF_MS[tf], REF_SLACK[tf]);
   return ref ? (ticker.last / ref - 1) * 100 : null;
 }
 
@@ -102,7 +119,7 @@ async function fetchBars(symbol: string, kind: BarKind): Promise<Bars> {
 async function loadCoin(coin: Coin) {
   const sym = meta(coin).binance;
   const [m5, m1] = await Promise.all([fetchBars(sym, '5m'), fetchBars(sym, '1m')]);
-  // price points: 5m opens for the older part, 1m opens for the last 20 minutes
+  // price points: 5m opens for the older part, 1m opens for the last hour and a half
   const cut = m1.t.length ? m1.t[0] : Infinity;
   const t: number[] = [];
   const p: number[] = [];
@@ -121,10 +138,13 @@ async function loadCoin(coin: Coin) {
 
 function wanted(): Coin[] {
   const tickers = market.get().tickers;
+  const vol = (c: Coin) => tickers[c]?.quoteVol24 ?? 0;
+  // the watchlist's own coins always, however little they trade: their % is shown whatever the window
+  const mine = new Set(getMyCoins());
   return coinsStore
     .get()
-    .searchable.filter((c) => !NOT_MOVERS.has(c) && meta(c).src === 'binance' && (tickers[c]?.quoteVol24 ?? 0) >= MOVER_MIN_VOL && !series.has(c))
-    .sort((a, b) => tickers[b]!.quoteVol24 - tickers[a]!.quoteVol24);
+    .searchable.filter((c) => meta(c).src === 'binance' && !series.has(c) && (mine.has(c) ? !!tickers[c] : !NOT_MOVERS.has(c) && vol(c) >= MOVER_MIN_VOL))
+    .sort((a, b) => vol(b) - vol(a));
 }
 
 /** Run `job` over coins in small parallel batches; stops early if a whole batch fails (rate limit). */
@@ -149,8 +169,46 @@ async function backfill() {
   changesStore.set({ loading: false });
 }
 
+/**
+ * Fill the history again after a hole. One shorter than the one-minute bars reach back only needs those;
+ * a longer one is loaded from scratch. The watchlist's coins go first.
+ */
+async function refill(holeMs: number) {
+  if (busy || !series.size) return;
+  busy = true;
+  changesStore.set({ loading: true });
+  const tickers = market.get().tickers;
+  const mine = new Set(getMyCoins());
+  const vol = (c: Coin) => tickers[c]?.quoteVol24 ?? 0;
+  const coins = [...series.keys()].sort((a, b) => +mine.has(b) - +mine.has(a) || vol(b) - vol(a));
+  const patch = async (coin: Coin) => {
+    const m1 = await fetchBars(meta(coin).binance, '1m');
+    const s = series.get(coin);
+    if (!s || !m1.t.length) return;
+    const keep = s.t.findIndex((x) => x >= m1.t[0]);
+    const n = keep < 0 ? s.t.length : keep;
+    s.t = s.t.slice(0, n).concat(m1.t);
+    s.p = s.p.slice(0, n).concat(m1.o);
+    s.bars['1m'] = m1;
+  };
+  await inBatches(coins, holeMs < 90 * 60_000 ? patch : loadCoin, () => changesStore.set((s) => ({ version: s.version + 1 })));
+  busy = false;
+  changesStore.set({ loading: false });
+}
+
+let lastSample = 0;
+let holeToFill = 0;
 function sample() {
   const now = Date.now();
+  // the timer stood still (phone asleep, app in the background): nothing was recorded meanwhile.
+  // A hidden browser tab still ticks about once a minute, which is no hole.
+  const hole = lastSample ? now - lastSample : 0;
+  lastSample = now;
+  if (hole > 100_000) holeToFill = Math.max(holeToFill, hole);
+  if (holeToFill && !busy) {
+    refill(holeToFill);
+    holeToFill = 0;
+  }
   const tickers = market.get().tickers;
   for (const [coin, s] of series) {
     const t = tickers[coin];

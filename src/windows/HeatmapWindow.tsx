@@ -466,7 +466,8 @@ function MarketMap({ w, h, view, tf, emaTf, emaMode, setHover, onFocus, limit, a
           const mc = marketCap(supply, r.coin, t?.last);
           const minSide = Math.min(r.w, r.h);
           const big = r.w > 70 && r.h > 46;
-          const fs = Math.max(9, Math.min(26, minSide / 4));
+          // sized to the square, and never wider than it: a long name (1000CHEEMS) in a narrow square would be cut off
+          const fs = Math.max(9, Math.min(26, minSide / 4, (r.w - 6) / (String(r.coin).length * 0.64)));
           const pctText = pct == null ? '…' : fmtPct(pct);
           const gap = isEma ? gapOf(r.coin) : null;
           // the headline number under the coin name: what this view is about

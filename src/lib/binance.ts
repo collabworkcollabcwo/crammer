@@ -1,4 +1,4 @@
-import { bybitHas, isBybitSymbol, isHlSymbol, isSpotInterval, isSpotSymbol, type Interval } from './symbols';
+import { bybitHas, INTERVAL_MS, isBybitSymbol, isHlSymbol, isSpotInterval, isSpotSymbol, type Interval } from './symbols';
 import { reconnectingWs } from './ws';
 
 import { BinanceBusyError, binanceFetch, binancePaused } from './binanceGate';
@@ -214,45 +214,91 @@ export function sourceLabel(symbol: string): string {
 export function streamKlines(symbol: string, interval: Interval, onCandle: (c: Candle) => void): () => void {
   const syn = synthetic.get(symbol);
   if (syn) return syn.stream(interval, onCandle);
+
+  // When the connection comes back after dropping (the phone slept, the network changed), the candles
+  // made meanwhile are loaded and handed over in order before the live ones go on, so a chart has no hole.
+  let lastTime = 0;
+  let held: Candle[] | null = null;
+  let stopped = false;
+  const give = (c: Candle) => {
+    if (stopped) return;
+    if (held) return void held.push(c);
+    if (c.time > lastTime) lastTime = c.time;
+    onCandle(c);
+  };
+  const onReopen = () => {
+    if (!lastTime || held || stopped) return;
+    const since = lastTime;
+    held = [];
+    fetchKlines(symbol, interval, Math.min(1000, Math.ceil((Date.now() - since) / INTERVAL_MS[interval]) + 2))
+      .then((rows) => {
+        const live = held;
+        held = null;
+        rows.filter((r) => r.time >= since).forEach(give);
+        live?.forEach(give);
+      })
+      .catch(() => {
+        const live = held;
+        held = null;
+        live?.forEach(give);
+      });
+  };
+  const stopWith = (stop: () => void) => () => {
+    stopped = true;
+    stop();
+  };
+
   if (isSpotSymbol(symbol) || spotMode(symbol)) {
-    return reconnectingWs({
-      url: `${BINANCE_SPOT_WS}?streams=${symbol.toLowerCase()}@kline_${interval}`,
-      onMessage: (m) => {
-        const k = m.data?.k;
-        if (k) onCandle(wsKlineToCandle(k));
-      },
-    });
+    return stopWith(
+      reconnectingWs({
+        url: `${BINANCE_SPOT_WS}?streams=${symbol.toLowerCase()}@kline_${interval}`,
+        onReopen,
+        onMessage: (m) => {
+          const k = m.data?.k;
+          if (k) give(wsKlineToCandle(k));
+        },
+      }),
+    );
   }
   if (isHlSymbol(symbol)) {
     const sub = { type: 'candle', coin: symbol, interval };
-    return reconnectingWs({
-      url: 'wss://api.hyperliquid.xyz/ws',
-      ping: { every: 30_000, payload: JSON.stringify({ method: 'ping' }) },
-      onOpen: (ws) => ws.send(JSON.stringify({ method: 'subscribe', subscription: sub })),
-      onMessage: (m) => {
-        if (m.channel === 'candle' && m.data?.s === symbol && m.data?.i === interval) onCandle(hlCandle(m.data));
-      },
-    });
+    return stopWith(
+      reconnectingWs({
+        url: 'wss://api.hyperliquid.xyz/ws',
+        ping: { every: 30_000, payload: JSON.stringify({ method: 'ping' }) },
+        onOpen: (ws) => ws.send(JSON.stringify({ method: 'subscribe', subscription: sub })),
+        onReopen,
+        onMessage: (m) => {
+          if (m.channel === 'candle' && m.data?.s === symbol && m.data?.i === interval) give(hlCandle(m.data));
+        },
+      }),
+    );
   }
   if (isBybitSymbol(symbol)) {
     const topic = `kline.${BYBIT_IV[interval]}.${symbol}`;
-    return reconnectingWs({
-      url: BYBIT_WS,
-      ping: { every: 20_000, payload: JSON.stringify({ op: 'ping' }) },
-      onOpen: (ws) => ws.send(JSON.stringify({ op: 'subscribe', args: [topic] })),
-      onMessage: (m) => {
-        if (m.topic !== topic || !Array.isArray(m.data)) return;
-        for (const k of m.data) onCandle(bybitCandle(+k.start, k.open, k.high, k.low, k.close, k.volume, k.turnover, !!k.confirm));
-      },
-    });
+    return stopWith(
+      reconnectingWs({
+        url: BYBIT_WS,
+        ping: { every: 20_000, payload: JSON.stringify({ op: 'ping' }) },
+        onOpen: (ws) => ws.send(JSON.stringify({ op: 'subscribe', args: [topic] })),
+        onReopen,
+        onMessage: (m) => {
+          if (m.topic !== topic || !Array.isArray(m.data)) return;
+          for (const k of m.data) give(bybitCandle(+k.start, k.open, k.high, k.low, k.close, k.volume, k.turnover, !!k.confirm));
+        },
+      }),
+    );
   }
-  return reconnectingWs({
-    url: `${BINANCE_WS}?streams=${symbol.toLowerCase()}@kline_${interval}`,
-    onMessage: (m) => {
-      const k = m.data?.k;
-      if (k) onCandle(wsKlineToCandle(k));
-    },
-  });
+  return stopWith(
+    reconnectingWs({
+      url: `${BINANCE_WS}?streams=${symbol.toLowerCase()}@kline_${interval}`,
+      onReopen,
+      onMessage: (m) => {
+        const k = m.data?.k;
+        if (k) give(wsKlineToCandle(k));
+      },
+    }),
+  );
 }
 
 /** fetch, waiting and trying again (up to 3 times) when the exchange answers "too many requests" (429 / 418) */

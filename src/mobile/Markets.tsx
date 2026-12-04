@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { CHANGE_TF_LABEL, changePct, ensureChanges, keepVolumesFresh, useChangesProgress, volumeOver, type ChangeTf } from '../lib/changes';
 import { fmtPrice, fmtUsd } from '../lib/format';
 import { useNow } from '../lib/hooks';
@@ -6,7 +6,8 @@ import { market } from '../lib/market';
 import { marketCap, useSupply } from '../lib/mcap';
 import { NOT_MOVERS, topMovers } from '../lib/movers';
 import { useStore } from '../lib/store';
-import { meta, useAllCoins, useMyCoins, type Coin } from '../lib/symbols';
+import { meta, moveMyCoin, useAllCoins, useMyCoins, type Coin } from '../lib/symbols';
+import { useHoldReorder } from './reorder';
 import { Chips, CoinSheet, Pct, Star, tap, TfChips } from './shared';
 
 type List = 'watch' | 'gainers' | 'losers' | 'volume' | 'top';
@@ -29,6 +30,9 @@ export function Markets({ onOpen }: { onOpen: (c: Coin) => void }) {
   const supply = useSupply();
   const progress = useChangesProgress();
   const now = useNow(5000); // re-rank every 5s, not every tick, so rows don't jump under your thumb
+  // the watchlist is in your own order: hold a coin and drag it where you want it
+  const listEl = useRef<HTMLDivElement>(null);
+  const justDragged = useHoldReorder(listEl, list === 'watch', moveMyCoin);
 
   useEffect(() => localStorage.setItem('term.m.list', list), [list]);
   useEffect(() => localStorage.setItem('term.m.tf', tf), [tf]);
@@ -77,7 +81,7 @@ export function Markets({ onOpen }: { onOpen: (c: Coin) => void }) {
       <Chips options={LISTS} value={list} onChange={setList} />
       <TfChips tf={tf} onChange={setTf} />
 
-      <div className="m-list">
+      <div ref={listEl} className={`m-list ${list === 'watch' ? 'can-reorder' : ''}`}>
         {coins.length === 0 && (
           <div className="m-empty">
             {list === 'watch'
@@ -98,8 +102,10 @@ export function Markets({ onOpen }: { onOpen: (c: Coin) => void }) {
           return (
             <button
               key={c}
+              data-key={list === 'watch' ? c : undefined}
               className="m-row"
               onClick={() => {
+                if (justDragged()) return;
                 tap();
                 onOpen(c);
               }}
@@ -116,6 +122,7 @@ export function Markets({ onOpen }: { onOpen: (c: Coin) => void }) {
             </button>
           );
         })}
+        {list === 'watch' && coins.length > 1 && <div className="m-empty small">Hold a coin and drag it up or down to change the order.</div>}
         {coins.length > 0 && loadingTf && (
           <div className="m-empty small">
             loading {tfName} data {progress.loaded}/{progress.total}

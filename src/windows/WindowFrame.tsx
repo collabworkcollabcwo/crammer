@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useStore } from '../lib/store';
 import { openMenu } from '../components/ContextMenu';
 import { buildMenu, closeWithUndo } from './menu';
@@ -34,6 +34,53 @@ export function WindowFrame({ win, focused, code, title, toolbar, children, drag
     const t = setTimeout(() => el.classList.remove('flash'), 900);
     return () => clearTimeout(t);
   }, [flash]);
+
+  /*
+   * A window too narrow for its name, its controls and its buttons in one row gets a second row for the
+   * controls (and a third if they still don't fit), so none of them is ever cut off or out of reach.
+   */
+  const titleRef = useRef<HTMLDivElement>(null);
+  const nameRef = useRef<HTMLSpanElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
+  const [twoRows, setTwoRows] = useState(false);
+  const measure = () => {
+    const title = titleRef.current;
+    const name = nameRef.current;
+    const bar = barRef.current;
+    if (!title || !name || !bar) return;
+    const kids = [...bar.children] as HTMLElement[];
+    if (!kids.length) return setTwoRows(false);
+    const gap = (el: Element) => parseFloat(getComputedStyle(el).columnGap) || 0;
+    // how wide the controls are side by side, whichever way they are laid out right now
+    const barWidth = kids.reduce((a, k) => a + k.offsetWidth, 0) + gap(bar) * (kids.length - 1);
+    const fixed = [...title.children].filter((c) => c !== name && c !== bar).reduce((a, c) => a + (c as HTMLElement).offsetWidth, 0);
+    const pad = parseFloat(getComputedStyle(title).paddingLeft) + parseFloat(getComputedStyle(title).paddingRight);
+    const need = fixed + name.scrollWidth + barWidth + gap(title) * (title.children.length - 1) + pad;
+    // a little slack before going back to one row, so a price gaining a digit can't make it flip back and forth
+    setTwoRows((cur) => need > title.clientWidth + (cur ? -14 : 0.5));
+  };
+  // the window's width, and what the title bar holds (another coin, a view with more buttons)
+  const barKey = `${win.kind}|${win.props.coin ?? ''}|${win.props.tab ?? ''}|${win.props.interval ?? ''}`;
+  useLayoutEffect(() => {
+    measure();
+    const title = titleRef.current;
+    if (!title) return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(title);
+    // controls that appear, disappear or change their text
+    let raf = 0;
+    const mo = new MutationObserver(() => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(measure);
+    });
+    if (barRef.current) mo.observe(barRef.current, { childList: true, subtree: true, characterData: true });
+    return () => {
+      ro.disconnect();
+      mo.disconnect();
+      cancelAnimationFrame(raf);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [barKey]);
 
   /** Drag/resize with live DOM updates; commit to the store on release. */
   const startGesture = (e: React.PointerEvent, mode: 'move' | Edge, fromBody = false) => {
@@ -149,7 +196,7 @@ export function WindowFrame({ win, focused, code, title, toolbar, children, drag
 
   return (
     <div ref={ref} data-win={win.id} className={`win ${focused ? 'focused' : ''} ${win.max ? 'max' : ''}`} style={style} onPointerDown={() => focusWindow(win.id)}>
-      <div className="win-title" onPointerDown={(e) => startGesture(e, 'move')} onDoubleClick={() => updateWindow(win.id, { max: !win.max })}>
+      <div ref={titleRef} className={`win-title ${twoRows ? 'two-rows' : ''}`} onPointerDown={(e) => startGesture(e, 'move')} onDoubleClick={() => updateWindow(win.id, { max: !win.max })}>
         <button
           className="win-code"
           title={`${KIND_LABEL[win.kind]} — click (or right-click the window) to duplicate it, copy it, or change it into another window`}
@@ -161,8 +208,12 @@ export function WindowFrame({ win, focused, code, title, toolbar, children, drag
           {code}
           <i>▾</i>
         </button>
-        <span className="win-name">{title}</span>
-        <div className="win-toolbar">{toolbar}</div>
+        <span ref={nameRef} className="win-name">
+          {title}
+        </span>
+        <div ref={barRef} className="win-toolbar">
+          {toolbar}
+        </div>
         <button
           className={`win-btn reset ${canGoBack ? 'on' : ''}`}
           title={canGoBack ? 'Back to how this window was before the reset' : 'Reset this window: default place, size and settings (click again to go back)'}
