@@ -8,8 +8,6 @@ import android.content.Intent;
 public class BootReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
-        // a new version of the app has just gone in: nothing is left over from getting it there
-        if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(intent.getAction())) Updater.done(context);
         if (Prefs.widgetIds(context).length == 0) return;
         PriceService.start(context);
         WatchdogJob.schedule(context);
