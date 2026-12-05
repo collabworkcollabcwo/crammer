@@ -98,7 +98,8 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  font: 800 15px var(--mono);
+  font: 800 15px monospace;
+  font-family: var(--mono);
   letter-spacing: 0.08em;
   color: var(--bright);
   white-space: nowrap;
@@ -119,7 +120,8 @@
   text-align: right;
 }
 .m-live {
-  font: 700 10px var(--mono);
+  font: 700 10px monospace;
+  font-family: var(--mono);
   color: var(--up);
   letter-spacing: 0.08em;
   vertical-align: middle;
@@ -201,7 +203,8 @@
 .m-chips-tf .m-chip {
   min-height: 30px;
   padding: 0 13px;
-  font: 700 12px var(--mono);
+  font: 700 12px monospace;
+  font-family: var(--mono);
   background: transparent;
   color: var(--muted);
 }
@@ -254,7 +257,8 @@
   text-overflow: ellipsis;
 }
 .m-row-px {
-  font: 600 14.5px var(--mono);
+  font: 600 14.5px monospace;
+  font-family: var(--mono);
   color: var(--bright);
   font-variant-numeric: tabular-nums;
   text-align: right;
@@ -262,7 +266,8 @@
   border-radius: 4px;
 }
 .m-rank {
-  font: 600 12px var(--mono);
+  font: 600 12px monospace;
+  font-family: var(--mono);
   color: #4d5663;
   text-align: center;
 }
@@ -283,7 +288,8 @@
   text-align: center;
   padding: 6px 7px;
   border-radius: 8px;
-  font: 700 12.5px var(--mono);
+  font: 700 12.5px monospace;
+  font-family: var(--mono);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -422,7 +428,8 @@
   height: 26px;
 }
 .m-quote-px {
-  font: 800 34px/1.1 var(--mono);
+  font: 800 34px/1.1 monospace;
+  font-family: var(--mono);
   color: var(--bright);
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
@@ -499,7 +506,8 @@
   color: #000;
 }
 .m-ind-btn em {
-  font: 700 11px var(--mono);
+  font: 700 11px monospace;
+  font-family: var(--mono);
   font-style: normal;
   min-width: 18px;
   padding: 1px 5px;
@@ -519,7 +527,8 @@
   top: 4px;
   left: 6px;
   max-width: calc(100% - 78px);
-  font: 10px/1.45 var(--mono);
+  font: 10px/1.45 monospace;
+  font-family: var(--mono);
   gap: 1px;
   background: rgba(11, 13, 16, 0.6);
 }
@@ -566,7 +575,8 @@
   border: 1px solid;
   border-radius: 999px;
   background: transparent;
-  font: 700 12px var(--mono);
+  font: 700 12px monospace;
+  font-family: var(--mono);
 }
 .m-ind-tag i {
   font-style: normal;
@@ -590,7 +600,8 @@
   background: #1d1608;
 }
 .m-ind-row b {
-  font: 700 14px var(--mono);
+  font: 700 14px monospace;
+  font-family: var(--mono);
   color: var(--bright);
 }
 .m-ind-row span {
@@ -601,7 +612,8 @@
   text-overflow: ellipsis;
 }
 .m-ind-row em {
-  font: 700 12px var(--mono);
+  font: 700 12px monospace;
+  font-family: var(--mono);
   font-style: normal;
   color: var(--accent);
 }
@@ -623,7 +635,8 @@
 }
 .m-range b {
   color: var(--text);
-  font: 600 12px var(--mono);
+  font: 600 12px monospace;
+  font-family: var(--mono);
 }
 .m-range-bar {
   position: relative;
@@ -669,7 +682,8 @@
   color: var(--muted);
 }
 .m-stat-grid b {
-  font: 700 15px var(--mono);
+  font: 700 15px monospace;
+  font-family: var(--mono);
   color: var(--bright);
 }
 .m-stat-grid b.up {
@@ -735,7 +749,8 @@
   overflow: hidden;
 }
 .m-map-legend span {
-  font: 600 10px var(--mono);
+  font: 600 10px monospace;
+  font-family: var(--mono);
   color: #fff;
   padding: 2px 6px;
   border-radius: 4px;
@@ -774,7 +789,8 @@
   width: 100%;
 }
 .m-total-top b {
-  font: 700 13px var(--mono);
+  font: 700 13px monospace;
+  font-family: var(--mono);
 }
 .m-total-bar {
   height: 5px;
@@ -822,7 +838,8 @@
   color: var(--muted);
 }
 .m-liq-usd {
-  font: 700 15px var(--mono);
+  font: 700 15px monospace;
+  font-family: var(--mono);
 }
 .m-liq.big.long {
   background: rgba(234, 57, 67, 0.1);
@@ -902,7 +919,8 @@
   opacity: 0.9;
 }
 .m-btile-px {
-  font: 800 clamp(20px, 7.4vw, 38px) / 1.1 var(--mono);
+  font: 800 clamp(20px, 7.4vw, 38px) / 1.1 monospace;
+  font-family: var(--mono);
   color: var(--bright);
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.03em;
@@ -1109,4 +1127,37 @@
 /* while it says "Copied", the coin's long name makes room */
 .m-quote-name .ca-said ~ span {
   display: none;
+}
+
+/* ---------- nothing in a heatmap square or beside a coin's name may spill over its neighbours ---------- */
+.m-tile-label {
+  max-width: 100%;
+  min-width: 0;
+}
+.m-tile-label > * {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* the chart's header: a long name is shortened; it never reaches the % on the right */
+.m-quote > :first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.m-quote-side {
+  flex: none;
+}
+.m-quote-name {
+  min-width: 0;
+}
+.m-quote-name > b,
+.m-quote-name > span:last-child {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.m-quote-name > b {
+  flex-shrink: 0.2;
 }
