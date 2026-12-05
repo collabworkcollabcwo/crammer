@@ -9,7 +9,8 @@ import android.content.Context;
 
 /**
  * Safety net: every 15 minutes (the shortest Android allows) check the stream is still running and
- * restart it if the system stopped it. Also refreshes the widgets so they show their true state.
+ * restart it if the system stopped it. Also refreshes the widgets so they show their true state, and
+ * now and then looks for a new version of the app (see Updater).
  */
 public class WatchdogJob extends JobService {
     private static final int JOB_ID = 7;
@@ -36,13 +37,22 @@ public class WatchdogJob extends JobService {
 
     @Override
     public boolean onStartJob(JobParameters params) {
-        if (Prefs.widgetIds(this).length > 0) {
-            PriceService.start(this);
-            PriceWidgetProvider.renderAll(this);
-        } else {
+        if (Prefs.widgetIds(this).length == 0) {
             cancel(this);
+            return false;
         }
-        return false; // nothing left running on this job's thread
+        PriceService.start(this);
+        PriceWidgetProvider.renderAll(this);
+        // about twice a day, while nobody is in the app: a new version of the app installs itself
+        if (!Updater.dueInBackground(this)) return false; // nothing left running on this job's thread
+        new Thread(() -> {
+            try {
+                Updater.background(this);
+            } finally {
+                jobFinished(params, false);
+            }
+        }, "crammer-update").start();
+        return true; // still working: jobFinished says when it is done
     }
 
     @Override

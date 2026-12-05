@@ -8,19 +8,16 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
+import android.provider.Settings;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Toast;
 
-import org.json.JSONArray;
-import org.json.JSONObject;
-
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
-import java.net.HttpURLConnection;
-import java.net.URL;
+import java.io.File;
 
 /**
  * The app itself: the Crammer phone app, shown full-screen. Opening it also (re)starts the live
@@ -29,7 +26,15 @@ import java.net.URL;
 public class MainActivity extends Activity {
     private static final String HOME = "https://collabworkcollabcwo.github.io/crammer/?mobile=1";
     private static final int BG = 0xFF050608;
+    /** true while the app is on screen: an update that would close it waits until it isn't (see Updater) */
+    static volatile boolean visible;
+    /** when the app last looked for a new version with the user in it (0: not since it was started) */
+    private static long looked;
+    /** a phone can keep the app open for days: look again this often, not only when it is started */
+    private static final long LOOK_EVERY_MS = 6 * 3600_000L;
     private WebView web;
+    /** the update dialog on screen, if any */
+    private AlertDialog asking;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -44,6 +49,9 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
+        // A web view multiplies every text size by the phone's "Font size" setting. The screens are laid
+        // out for exact sizes, so the app keeps its own: 100% whatever the phone is set to.
+        s.setTextZoom(100);
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -76,56 +84,122 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
         }
-        if (state == null) checkForUpdate();
+        String mine = myVersion();
+        String before = Updater.updatedFrom(this, mine);
+        if (before != null) Toast.makeText(this, "Crammer updated to " + mine, Toast.LENGTH_LONG).show();
     }
 
     /* ---------------- updates ---------------- */
 
-    private static final String RELEASES = "https://api.github.com/repos/collabworkcollabcwo/crammer/releases/latest";
+    private String myVersion() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (PackageManager.NameNotFoundException e) {
+            return "";
+        }
+    }
 
     /**
-     * Once per launch: is there a newer Crammer on GitHub? If so, offer it. The new APK is signed with the
-     * same key, so Android installs it over this one (nothing to uninstall, settings and widgets stay).
+     * Is there a newer Crammer on GitHub? (Asked when the app is started, and every few hours if it is
+     * kept open.) Where Android lets the app update itself (see Updater) the new version is downloaded
+     * quietly and goes in when the app next leaves the screen. Otherwise the user is asked.
      */
     private void checkForUpdate() {
         new Thread(() -> {
-            try {
-                HttpURLConnection c = (HttpURLConnection) new URL(RELEASES).openConnection();
-                c.setRequestProperty("Accept", "application/vnd.github+json");
-                c.setRequestProperty("User-Agent", "Crammer-Android");
-                c.setConnectTimeout(8000);
-                c.setReadTimeout(8000);
-                if (c.getResponseCode() != 200) return;
-                StringBuilder body = new StringBuilder();
-                try (BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"))) {
-                    String line;
-                    while ((line = r.readLine()) != null) body.append(line);
+            Updater.Found f = Updater.latest(this);
+            if (f == null) return; // this is the newest, or offline: look again next launch
+            if (Updater.canDoIt(this, f) && Updater.alone(this, f.version)) {
+                if (Updater.fetch(this, f) != null) {
+                    // it installs itself when the app leaves the screen (onStop); if that already happened, now
+                    if (!visible) Updater.whenHidden(this);
+                    return;
                 }
-                JSONObject j = new JSONObject(body.toString());
-                String latest = j.optString("tag_name", "").replaceFirst("^v", "");
-                String mine = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-                if (!isNewer(latest, mine)) return;
-                String url = j.optString("html_url", "https://github.com/collabworkcollabcwo/crammer/releases/latest");
-                JSONArray assets = j.optJSONArray("assets");
-                if (assets != null) {
-                    for (int i = 0; i < assets.length(); i++) {
-                        JSONObject a = assets.getJSONObject(i);
-                        if (a.optString("name").endsWith(".apk")) url = a.optString("browser_download_url", url);
-                    }
-                }
-                final String download = url;
-                runOnUiThread(() -> offerUpdate(latest, mine, download));
-            } catch (Exception ignored) {
-                // offline or GitHub unreachable: try again next launch
+                if (Updater.canDoIt(this, f)) return; // the download dropped: next launch
             }
-        }).start();
+            runOnUiThread(() -> {
+                if (asking != null && asking.isShowing()) return; // already asking
+                if (Updater.canDoIt(this, f)) offerUpdate(f);
+                else offerDownload(f);
+            });
+        }, "crammer-update").start();
     }
 
-    private void offerUpdate(String latest, String mine, String url) {
+    private void offerUpdate(Updater.Found f) {
         if (isFinishing() || isDestroyed()) return;
-        new AlertDialog.Builder(this)
+        asking = new AlertDialog.Builder(this)
                 .setTitle("Update available")
-                .setMessage("Crammer " + latest + " is out (you have " + mine + ").\n\nTap Download, then open the file and tap Install. It updates this app in place: nothing to uninstall, your settings and widgets stay.")
+                .setMessage("Crammer " + f.version + " is out (you have " + myVersion() + ").\n\nTap Update and it installs over this app: nothing to uninstall, your settings and widgets stay.")
+                .setPositiveButton("Update", (d, w) -> startUpdate(f))
+                .setNegativeButton("Later", null)
+                .show();
+    }
+
+    /** The user tapped Update. Android only lets an app install anything once the user has allowed it to. */
+    private void startUpdate(Updater.Found f) {
+        if (Updater.allowed(this)) {
+            runUpdate(f);
+            return;
+        }
+        String after = Build.VERSION.SDK_INT >= 31
+                ? "After that Crammer keeps itself up to date and you won't be asked again."
+                : "You only do this once.";
+        asking = new AlertDialog.Builder(this)
+                .setTitle("One step first")
+                .setMessage("Android needs your OK before Crammer can install its own updates.\n\nOn the next screen switch on \"Allow from this source\", then come back. " + after)
+                .setPositiveButton("Open settings", (d, w) -> {
+                    // remembered, because Android may close the app while that switch is flipped
+                    Updater.setWant(this, f.version);
+                    try {
+                        startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
+                    } catch (Exception e) {
+                        Updater.setWant(this, null);
+                        offerDownload(f);
+                    }
+                })
+                .setNegativeButton("Later", null)
+                .show();
+    }
+
+    /** Download the new version and hand it to Android, with the user watching. */
+    private void runUpdate(Updater.Found f) {
+        Toast.makeText(this, "Getting the update…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            File apk = Updater.fetch(this, f);
+            if (apk == null) {
+                runOnUiThread(() -> {
+                    if (!Updater.canDoIt(this, f)) offerDownload(f);
+                    else Toast.makeText(this, "Couldn't get the update. Crammer will try again next time.", Toast.LENGTH_LONG).show();
+                });
+                return;
+            }
+            // on Android 12+ there is usually no prompt: the app simply closes while it is replaced. Say so first.
+            if (Build.VERSION.SDK_INT >= 31) {
+                runOnUiThread(() -> Toast.makeText(this, "Updating: Crammer closes for a moment. Open it again afterwards.", Toast.LENGTH_LONG).show());
+                try {
+                    Thread.sleep(1800);
+                } catch (InterruptedException ignored) {
+                    // carry on
+                }
+            }
+            if (!Updater.install(this, apk, f.version)) runOnUiThread(() -> offerDownload(f));
+        }, "crammer-update").start();
+    }
+
+    /** Back from the settings screen: if the user switched it on, carry on with the update they asked for. */
+    private void continueUpdate() {
+        new Thread(() -> {
+            Updater.Found f = Updater.latest(this);
+            if (f != null && Updater.canDoIt(this, f)) runOnUiThread(() -> runUpdate(f));
+        }, "crammer-update").start();
+    }
+
+    /** The old way, for a version the app couldn't install itself: download it in the browser. */
+    private void offerDownload(Updater.Found f) {
+        if (isFinishing() || isDestroyed()) return;
+        String url = f.apk.isEmpty() ? f.page : f.apk;
+        asking = new AlertDialog.Builder(this)
+                .setTitle("Update available")
+                .setMessage("Crammer " + f.version + " is out (you have " + myVersion() + ").\n\nTap Download, then open the file and tap Install. It updates this app in place: nothing to uninstall, your settings and widgets stay.")
                 .setPositiveButton("Download", (d, w) -> {
                     try {
                         startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
@@ -137,31 +211,35 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    /** "1.10" > "1.9" > "1.1" — compares the numbers part by part */
-    static boolean isNewer(String latest, String mine) {
-        if (latest == null || latest.isEmpty() || mine == null) return false;
-        String[] a = latest.split("\\.");
-        String[] b = mine.split("\\.");
-        for (int i = 0; i < Math.max(a.length, b.length); i++) {
-            int x = i < a.length ? num(a[i]) : 0;
-            int y = i < b.length ? num(b[i]) : 0;
-            if (x != y) return x > y;
+    @Override
+    protected void onStart() {
+        super.onStart();
+        visible = true;
+        long now = SystemClock.elapsedRealtime();
+        // (an update the user already said yes to carries on in onResume instead)
+        if (Updater.want(this) == null && (looked == 0 || now - looked > LOOK_EVERY_MS)) {
+            looked = now;
+            checkForUpdate();
         }
-        return false;
     }
 
-    private static int num(String s) {
-        try {
-            return Integer.parseInt(s.replaceAll("[^0-9]", ""));
-        } catch (Exception e) {
-            return 0;
-        }
+    @Override
+    protected void onStop() {
+        visible = false;
+        // a downloaded update goes in now that nobody is looking (not when the screen is only being rotated)
+        if (!isChangingConfigurations()) Updater.whenHidden(this);
+        super.onStop();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         web.onResume();
+        String want = Updater.want(this);
+        if (want != null) {
+            Updater.setWant(this, null);
+            if (Updater.allowed(this)) continueUpdate();
+        }
         if (Prefs.widgetIds(this).length > 0) {
             PriceService.start(this);
             WatchdogJob.schedule(this);
@@ -188,6 +266,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (asking != null) asking.dismiss();
         web.destroy();
         super.onDestroy();
     }
