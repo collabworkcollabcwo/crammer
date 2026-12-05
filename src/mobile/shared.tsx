@@ -1,5 +1,5 @@
 import { IconStar, IconStarFilled } from '@tabler/icons-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useBack } from './back';
 import { CHANGE_TF_LABEL, CHANGE_TFS, type ChangeTf } from '../lib/changes';
 import { arrow, fmtPct, fmtPrice, fmtUsd } from '../lib/format';
@@ -19,8 +19,17 @@ export function tap() {
 
 /** Horizontally scrollable pill selector. */
 export function Chips<T extends string>({ options, value, onChange, className = '' }: { options: { id: T; label: string }[]; value: T; onChange: (v: T) => void; className?: string }) {
+  // a long row (the chart's timeframes): bring the chosen one into view, also when the row first shows
+  const row = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const r = row.current;
+    const on = r?.querySelector<HTMLElement>('.m-chip.on');
+    if (!r || !on) return;
+    const left = on.offsetLeft - r.offsetLeft;
+    if (left < r.scrollLeft || left + on.offsetWidth > r.scrollLeft + r.clientWidth) r.scrollLeft = left - (r.clientWidth - on.offsetWidth) / 2;
+  }, [value]);
   return (
-    <div className={`m-chips ${className}`}>
+    <div ref={row} className={`m-chips ${className}`}>
       {options.map((o) => (
         <button
           key={o.id}

@@ -15,17 +15,43 @@
 import type { Candle } from './binance';
 import { INTERVAL_MS, type Interval } from './symbols';
 
-export const LOOKBACK: Record<Interval, number> = { '1s': 60, '1m': 240, '5m': 288, '15m': 96, '1h': 24, '2h': 24, '4h': 42, '1d': 30, '1w': 12 };
+export const LOOKBACK: Record<Interval, number> = {
+  '1s': 60,
+  '15s': 120,
+  '1m': 240,
+  '3m': 160,
+  '5m': 288,
+  '15m': 96,
+  '30m': 48,
+  '1h': 24,
+  '2h': 24,
+  '4h': 42,
+  '6h': 28,
+  '8h': 21,
+  '12h': 14,
+  '1d': 30,
+  '3d': 10,
+  '1w': 12,
+  '1M': 12,
+};
 export const LOOKBACK_LABEL: Record<Interval, string> = {
   '1s': 'prior 60s',
+  '15s': 'prior 30m',
   '1m': 'prior 4h',
+  '3m': 'prior 8h',
   '5m': 'prior 24h',
   '15m': 'prior 24h',
+  '30m': 'prior 24h',
   '1h': 'prior 24h',
   '2h': 'prior 48h',
   '4h': 'prior 7d',
+  '6h': 'prior 7d',
+  '8h': 'prior 7d',
+  '12h': 'prior 7d',
   '1d': 'prior 30d',
+  '3d': 'prior 30d',
   '1w': 'prior 12w',
+  '1M': 'prior 12 months',
 };
 
 export type Verdict = 'heavy' | 'good' | 'normal' | 'thin' | 'absorb' | 'diverge';

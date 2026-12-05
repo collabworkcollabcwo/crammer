@@ -12,7 +12,7 @@ import {
 } from 'lightweight-charts';
 import { IconFocusCentered, IconMathFunction, IconPencil, IconSearch, IconX } from '@tabler/icons-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { BINANCE_SPOT_WS, BINANCE_WS, fetchKlines, fetchPairKlines, pairCross, ratioCandle, sourceLabel, streamKlines, tradeTo1s, uses1sTrades, wsKlineToCandle, type Candle, getPriceSource, onPriceSource } from '../lib/binance';
+import { BINANCE_SPOT_WS, fetchKlines, fetchPairKlines, pairCross, ratioCandle, sourceLabel, streamKlines, streamTradeBars, uses1sTrades, wsKlineToCandle, type Candle, getPriceSource, onPriceSource } from '../lib/binance';
 import { fmtPct, fmtPrice, fmtTime, fmtUsd } from '../lib/format';
 import { DrawingManager } from 'lightweight-charts-drawing';
 import { AboutPanel } from '../components/AboutPanel';
@@ -27,7 +27,8 @@ import { LIQ_LINE_MIN, LIQ_LINES_ALL_MAX, liqOverlay } from '../lib/liqOverlay';
 import { market, useTicker, watchLive } from '../lib/market';
 import { marketCap, useSupply } from '../lib/mcap';
 import { reconnectingWs } from '../lib/ws';
-import { coinsStore, INTERVAL_LABEL, INTERVAL_MS, INTERVALS, isSpotInterval, meta as coinMeta, pairParts, useMyCoins, type Coin, type Interval, isBybitSymbol, pairScale, plainName, isPair } from '../lib/symbols';
+import { coinsStore, INTERVAL_LABEL, INTERVAL_MS, isSpotInterval, MAIN_INTERVALS, meta as coinMeta, pairParts, useMyCoins, type Coin, type Interval, isBybitSymbol, pairScale, plainName, isPair } from '../lib/symbols';
+import { TimeframeMenu } from '../components/TimeframeMenu';
 import { CoinSearch } from '../components/CoinSearch';
 import { toast } from '../components/ContextMenu';
 import { CopyCA } from '../components/CopyCA';
@@ -61,6 +62,8 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
   const [coinSearch, setCoinSearch] = useState(false);
   /** picking the coin to price this one in (ETH → ETH/BTC) */
   const [vsSearch, setVsSearch] = useState(false);
+  /** the menu with every timeframe (the title bar shows the most used ones) */
+  const [tfMenu, setTfMenu] = useState(false);
   const basePart = pairParts(coin)?.[0] ?? coin;
   const aboutOpen = !!win.props.about;
   // premarket / after-hours only mean something for US stocks and indexes, on hourly candles or less
@@ -475,7 +478,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
     const chart = chartRef.current!;
     const d = meta.priceDecimals ?? 4;
     s.candles.applyOptions({ priceFormat: { type: 'price', precision: d, minMove: 1 / 10 ** d } });
-    chart.applyOptions({ timeScale: { secondsVisible: interval === '1s' } });
+    chart.applyOptions({ timeScale: { secondsVisible: isSpotInterval(interval) } });
     let cancelled = false;
     let stopWs: (() => void) | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -505,9 +508,9 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
     const pair = pairParts(coin);
     const symA = coinMeta(pair ? pair[0] : coin).binance;
     const symB = pair ? coinMeta(pair[1]).binance : '';
-    if (pair && interval === '1s') {
+    if (pair && isSpotInterval(interval)) {
       setLoading(false);
-      setError('1s charts aren’t available for pairs — pick 1m or higher');
+      setError(`${INTERVAL_LABEL[interval]} charts aren’t available for pairs — pick 1m or higher`);
       return () => {
         dataRef.current = { candles: [], stats: new Map(), byTime: new Map() };
       };
@@ -586,19 +589,18 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
             stopA();
             stopB();
           };
-        } else if (interval === '1s' && uses1sTrades(meta.binance)) {
-          // futures-only coin: build 1s candles from the perp trade stream
+        } else if (isSpotInterval(interval) && uses1sTrades(meta.binance)) {
+          // futures-only coin: build the seconds candles (1s, 15s) from the perp trade stream
           setSource('Binance Perp · from trades');
-          stopWs = reconnectingWs({
-            url: `${BINANCE_WS}?streams=${sym}@aggTrade`,
-            onMessage: (m) => {
-              const d = m.data;
-              if (!d || d.e !== 'aggTrade' || cancelled) return;
-              const arr = dataRef.current.candles;
-              applyCandle(tradeTo1s(arr[arr.length - 1], d));
+          stopWs = streamTradeBars(
+            meta.binance,
+            INTERVAL_MS[interval],
+            () => dataRef.current.candles[dataRef.current.candles.length - 1],
+            (c) => {
+              if (!cancelled) applyCandle(c);
             },
-          });
-        } else if (isSpotInterval(interval)) {
+          );
+        } else if (interval === '1s') {
           setSource('Binance Spot');
           stopWs = reconnectingWs({
             url: `${BINANCE_SPOT_WS}?streams=${sym}@kline_${interval}`,
@@ -609,7 +611,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
             },
           });
         } else {
-          setSource(sourceLabel(meta.binance));
+          setSource(sourceLabel(meta.binance, interval));
           stopWs = streamKlines(meta.binance, interval, (c) => {
             if (!cancelled) applyCandle(c);
           });
@@ -716,11 +718,18 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
         )}
       </div>
       <div className="seg">
-        {INTERVALS.map((i) => (
+        {MAIN_INTERVALS.map((i) => (
           <button key={i} className={i === interval ? 'on' : ''} onClick={() => setWinProps(win.id, { interval: i })}>
             {INTERVAL_LABEL[i]}
           </button>
         ))}
+        <button
+          className={`tf-more ${tfMenu || !MAIN_INTERVALS.includes(interval) ? 'on' : ''}`}
+          onClick={() => setTfMenu((v) => !v)}
+          title="Every timeframe: 1s · 15s · 1m · 3m · 5m · 15m · 30m · 1H · 2H · 4H · 6H · 8H · 12H · 1D · 3D · 1W · 1M"
+        >
+          {MAIN_INTERVALS.includes(interval) ? '▾' : `${INTERVAL_LABEL[interval]} ▾`}
+        </button>
       </div>
       <div className="seg">
         <button
@@ -785,7 +794,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
               <span className="lg-sym">
                 {pairParts(coin) || meta.src !== 'binance' ? coin : meta.binance} · {INTERVAL_LABEL[interval]} · {source}
               </span>
-              <span className="lg-time">{fmtTime(lg.c.time, interval === '1s')}</span>
+              <span className="lg-time">{fmtTime(lg.c.time, isSpotInterval(interval))}</span>
             </div>
             <div className="lg-row">
               <span>
@@ -858,6 +867,16 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
               setCoinSearch(false);
             }}
             onClose={() => setCoinSearch(false)}
+          />
+        )}
+        {tfMenu && (
+          <TimeframeMenu
+            value={interval}
+            onPick={(i) => {
+              setWinProps(win.id, { interval: i });
+              setTfMenu(false);
+            }}
+            onClose={() => setTfMenu(false)}
           />
         )}
         {vsSearch && (

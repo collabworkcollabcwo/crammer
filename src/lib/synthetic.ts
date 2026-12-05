@@ -10,7 +10,7 @@
 import { fetchKlines, registerSynthetic, type Candle } from './binance';
 import { market, type Ticker } from './market';
 import { mcapStore } from './mcap';
-import { coinsStore, INTERVAL_MS, meta, type Coin, type Interval } from './symbols';
+import { coinsStore, INTERVAL_LABEL, INTERVAL_MS, meta, type Coin, type Interval } from './symbols';
 
 const DAY = 86_400_000;
 const isDaily = (i: Interval) => i === '1d' || i === '1w';
@@ -118,12 +118,12 @@ const dxy = (eurusd: number, usdjpy: number, gbpusd: number, usdcad: number, usd
 /** the live FX perps DXY is built on (Bybit) — their INDEX price: the real FX rate. Their trading price is
  *  quoted in USDT, which sits a little off $1 and put DXY ~0.2% too low. */
 const FX_LIVE = { EUR: 'EURUSDUSDT', JPY: 'USDJPYUSDT', GBP: 'GBPUSDUSDT' };
-const BYBIT_IV: Partial<Record<Interval, string>> = { '1m': '1', '5m': '5', '15m': '15', '1h': '60', '2h': '120', '4h': '240' };
+const BYBIT_IV: Partial<Record<Interval, string>> = { '1m': '1', '3m': '3', '5m': '5', '15m': '15', '30m': '30', '1h': '60', '2h': '120', '4h': '240', '6h': '360', '12h': '720' };
 
 /** Bybit index-price candles (the underlying FX rate, not the USDT-quoted perp) */
 async function fetchIndexKlines(symbol: string, interval: Interval, limit: number, endTime?: number): Promise<Candle[]> {
   const iv = BYBIT_IV[interval];
-  if (!iv) throw new Error(`${interval} candles aren’t available for DXY — pick 1m or higher`);
+  if (!iv) throw new Error(`${INTERVAL_LABEL[interval]} candles aren’t available for DXY — pick another timeframe`);
   const q = new URLSearchParams({ category: 'linear', symbol, interval: iv, limit: String(Math.min(1000, limit)) });
   if (endTime) q.set('end', String(endTime));
   const j = await (await fetch(`https://api.bybit.com/v5/market/index-price-kline?${q}`)).json();

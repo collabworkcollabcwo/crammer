@@ -1,14 +1,14 @@
 import { IconFocusCentered, IconMathFunction, IconSearch, IconX } from '@tabler/icons-react';
 import { CandlestickSeries, ColorType, createChart, CrosshairMode, HistogramSeries, LineSeries, LineStyle, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts';
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { BINANCE_SPOT_WS, BINANCE_WS, fetchKlines, fetchPairKlines, pairCross, ratioCandle, sourceLabel, streamKlines, tradeTo1s, uses1sTrades, wsKlineToCandle, type Candle } from '../lib/binance';
+import { BINANCE_SPOT_WS, fetchKlines, fetchPairKlines, pairCross, ratioCandle, sourceLabel, streamKlines, streamTradeBars, uses1sTrades, wsKlineToCandle, type Candle } from '../lib/binance';
 import { fmtPct, fmtPrice, fmtTime, fmtUsd } from '../lib/format';
 import { computeIndicator, DEFAULT_INDICATORS, IND_DEFS, indLabel, knownSpecs, makeSpec, searchIndicators, type IndSpec, type IndType } from '../lib/indicators';
 import { market, setOiExtra, useTicker, watchLive } from '../lib/market';
 import { marketCap, useSupply } from '../lib/mcap';
 import { binanceWait, loadingText, loadProblem } from '../lib/binanceGate';
 import { useStore } from '../lib/store';
-import { INTERVAL_LABEL, INTERVALS, isSpotInterval, meta, pairParts, useMyCoins, type Coin, type Interval, isBybitSymbol, pairScale } from '../lib/symbols';
+import { INTERVAL_LABEL, INTERVAL_MS, INTERVALS, isSpotInterval, meta, pairParts, useMyCoins, type Coin, type Interval, isBybitSymbol, pairScale } from '../lib/symbols';
 import { alpha, BG, BORDER, DOWN, GRID, MONO, MUTED, toChartTime, UP } from '../lib/theme';
 import { LOOKBACK, VERDICT_INFO, verdictText, verdictTone, volumeStats, type VolStat } from '../lib/volume';
 import { reconnectingWs } from '../lib/ws';
@@ -271,7 +271,7 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
     const s = seriesRef.current!;
     const chart = chartRef.current!;
     const m = meta(coin);
-    chart.applyOptions({ timeScale: { secondsVisible: interval === '1s' } });
+    chart.applyOptions({ timeScale: { secondsVisible: isSpotInterval(interval) } });
     let cancelled = false;
     let stopWs: (() => void) | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -300,9 +300,9 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
     const pair = pairParts(coin);
     const symA = meta(pair ? pair[0] : coin).binance;
     const symB = pair ? meta(pair[1]).binance : '';
-    if (pair && interval === '1s') {
+    if (pair && isSpotInterval(interval)) {
       setLoading(false);
-      setError('1s charts aren’t available for pairs — pick 1m or higher');
+      setError(`${INTERVAL_LABEL[interval]} charts aren’t available for pairs — pick 1m or higher`);
       return () => {
         dataRef.current = { candles: [], stats: new Map(), byTime: new Map() };
       };
@@ -377,19 +377,18 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
             stopA();
             stopB();
           };
-        } else if (interval === '1s' && uses1sTrades(m.binance)) {
-          // futures-only coin: build 1s candles from the perp trade stream
+        } else if (isSpotInterval(interval) && uses1sTrades(m.binance)) {
+          // futures-only coin: build the seconds candles (1s, 15s) from the perp trade stream
           setSource('Binance Perp · from trades');
-          stopWs = reconnectingWs({
-            url: `${BINANCE_WS}?streams=${sym}@aggTrade`,
-            onMessage: (msg) => {
-              const d = msg.data;
-              if (!d || d.e !== 'aggTrade' || cancelled) return;
-              const arr = dataRef.current.candles;
-              applyCandle(tradeTo1s(arr[arr.length - 1], d));
+          stopWs = streamTradeBars(
+            m.binance,
+            INTERVAL_MS[interval],
+            () => dataRef.current.candles[dataRef.current.candles.length - 1],
+            (c) => {
+              if (!cancelled) applyCandle(c);
             },
-          });
-        } else if (isSpotInterval(interval)) {
+          );
+        } else if (interval === '1s') {
           setSource('Binance Spot');
           stopWs = reconnectingWs({
             url: `${BINANCE_SPOT_WS}?streams=${sym}@kline_${interval}`,
@@ -400,7 +399,7 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
             },
           });
         } else {
-          setSource(sourceLabel(m.binance));
+          setSource(sourceLabel(m.binance, interval));
           stopWs = streamKlines(m.binance, interval, (c) => {
             if (!cancelled) applyCandle(c);
           });
@@ -535,7 +534,7 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
               <span className="lg-sym">
                 {pairParts(coin) || meta(coin).src !== 'binance' ? coin : meta(coin).binance} · {INTERVAL_LABEL[interval]} · {source}
               </span>
-              <span className="lg-time">{fmtTime(lg.c.time, interval === '1s')}</span>
+              <span className="lg-time">{fmtTime(lg.c.time, isSpotInterval(interval))}</span>
             </div>
             <div className="lg-row">
               <span>

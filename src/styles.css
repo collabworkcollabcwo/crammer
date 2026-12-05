@@ -4269,6 +4269,13 @@ button.win-code:hover svg {
 .dt-fly {
   animation: pop-in 0.12s var(--ease);
 }
+/* the timeframe menu (its base rule comes later in this file, so this one is written to win wherever it sits) */
+.chart-wrap .tf-pop {
+  background: var(--pop);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-pop);
+  animation: pop-in 0.12s var(--ease);
+}
 .ctx {
   min-width: 244px;
   padding: 5px;
@@ -5303,4 +5310,35 @@ span.pin.on,
 }
 .ca-copy.failed {
   color: var(--down);
+}
+
+/* ---------- every timeframe: the menu behind the ▾ after a chart's timeframes ---------- */
+.tf-pop {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  z-index: 200000;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--line-2);
+  border-radius: 4px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.7);
+}
+.tf-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.tf-row > span {
+  width: 54px;
+  color: var(--muted);
+  font-size: 10.5px;
+}
+.tf-row .seg button {
+  min-width: 34px;
+  padding: 4px 8px;
+  font-size: 11px;
 }
