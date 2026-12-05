@@ -6,7 +6,8 @@
   flex-direction: column;
   background: var(--bg);
   color: var(--text);
-  font: 14px/1.35 var(--sans);
+  font: 14px/1.35 sans-serif;
+  font-family: var(--sans);
   padding-top: env(safe-area-inset-top);
   -webkit-tap-highlight-color: transparent;
   -webkit-user-select: none;
@@ -1047,7 +1048,8 @@
   height: auto;
 }
 .m-brand {
-  font: 700 14px var(--sans);
+  font: 700 14px sans-serif;
+  font-family: var(--sans);
   letter-spacing: 0.14em;
 }
 .m-search-btn,

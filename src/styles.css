@@ -69,7 +69,8 @@ body,
   height: 100%;
   background: var(--bg);
   color: var(--text);
-  font: 12px/1.45 var(--sans);
+  font: 12px/1.45 sans-serif;
+  font-family: var(--sans);
   font-feature-settings: 'cv11', 'ss03', 'calt';
   font-variant-numeric: tabular-nums;
   overflow: hidden;
@@ -2169,7 +2170,8 @@ span.pin.on {
   background: transparent;
   border: 0;
   color: var(--text);
-  font: 12px/1.2 var(--sans);
+  font: 12px/1.2 sans-serif;
+  font-family: var(--sans);
   text-align: left;
   cursor: pointer;
 }
@@ -2205,7 +2207,8 @@ span.pin.on {
   background: #e1e3ea;
   color: #131722;
   border-radius: 4px;
-  font: 500 11.5px/1.2 var(--sans);
+  font: 500 11.5px/1.2 sans-serif;
+  font-family: var(--sans);
   white-space: nowrap;
   pointer-events: none;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
@@ -2418,7 +2421,8 @@ span.pin.on {
   flex-direction: column;
   background: var(--panel);
   border-left: 1px solid var(--line);
-  font: 12px/1.5 var(--sans);
+  font: 12px/1.5 sans-serif;
+  font-family: var(--sans);
 }
 .about-head {
   display: flex;
@@ -2564,7 +2568,8 @@ span.pin.on {
   border-radius: 10px;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7);
   overflow: hidden;
-  font: 12.5px/1.55 var(--sans);
+  font: 12.5px/1.55 sans-serif;
+  font-family: var(--sans);
 }
 .card-x {
   position: absolute;
@@ -2693,7 +2698,8 @@ span.pin.on {
   border: 1px solid var(--line-2);
   border-radius: 6px;
   color: var(--text);
-  font: 600 12px var(--sans);
+  font: 600 12px sans-serif;
+  font-family: var(--sans);
   cursor: pointer;
 }
 .card-btn:hover {
@@ -2713,7 +2719,8 @@ span.pin.on {
   display: grid;
   grid-template-columns: minmax(200px, 38%) 1fr;
   gap: 4px;
-  font: 12.5px/1.55 var(--sans);
+  font: 12.5px/1.55 sans-serif;
+  font-family: var(--sans);
 }
 .ad .card-tile {
   justify-content: center;
@@ -3444,7 +3451,8 @@ button,
   border-radius: var(--r-sm);
   box-shadow: 0 10px 28px -6px rgba(0, 0, 0, 0.7), 0 2px 6px rgba(0, 0, 0, 0.4);
   color: var(--bright);
-  font: 500 11.5px/1.45 var(--sans);
+  font: 500 11.5px/1.45 sans-serif;
+  font-family: var(--sans);
   white-space: pre-line;
   pointer-events: none;
   opacity: 0;
@@ -3471,7 +3479,8 @@ button,
   border: 1px solid var(--line-2);
   border-radius: var(--r-md);
   color: var(--text);
-  font: 550 12px var(--sans);
+  font: 550 12px sans-serif;
+  font-family: var(--sans);
   cursor: pointer;
   white-space: nowrap;
 }
@@ -3502,7 +3511,8 @@ button,
   border-radius: var(--r-sm);
   color: var(--accent);
   padding: 3px 10px;
-  font: 550 11.5px var(--sans);
+  font: 550 11.5px sans-serif;
+  font-family: var(--sans);
   white-space: nowrap;
 }
 .link-btn:hover {
@@ -3538,7 +3548,8 @@ button,
   padding: 0 10px 0 6px;
   border-radius: var(--r-md);
   color: var(--bright);
-  font: 700 12.5px var(--sans);
+  font: 700 12.5px sans-serif;
+  font-family: var(--sans);
   letter-spacing: 0.16em;
 }
 .brand:hover {
@@ -3590,12 +3601,14 @@ button,
 }
 .top-liq-k {
   color: var(--muted);
-  font: 600 10px var(--sans);
+  font: 600 10px sans-serif;
+  font-family: var(--sans);
   letter-spacing: 0.07em;
   text-transform: uppercase;
 }
 .top-liq i {
-  font: 500 11px var(--sans);
+  font: 500 11px sans-serif;
+  font-family: var(--sans);
   font-style: normal;
   opacity: 0.75;
 }
@@ -3636,7 +3649,8 @@ button,
   border: 0;
   border-radius: var(--r-md);
   color: var(--text);
-  font: 500 12px var(--sans);
+  font: 500 12px sans-serif;
+  font-family: var(--sans);
   white-space: nowrap;
 }
 .launch button svg {
@@ -3708,7 +3722,8 @@ button,
   border: 1px dashed var(--accent-line);
   border-radius: var(--r-md);
   background: var(--accent-soft);
-  font: 550 11.5px var(--sans);
+  font: 550 11.5px sans-serif;
+  font-family: var(--sans);
 }
 body.dock-target .top {
   box-shadow: inset 0 -2px 0 var(--accent);
@@ -3760,7 +3775,8 @@ body.dock-target .top {
   border: 0;
   border-radius: 4px;
   color: var(--muted);
-  font: 550 11px var(--sans);
+  font: 550 11px sans-serif;
+  font-family: var(--sans);
   white-space: nowrap;
 }
 .seg button:last-child {
@@ -3839,7 +3855,8 @@ body.dock-target .top {
   border: 1px solid var(--line-2);
   border-radius: 6px;
   color: var(--text);
-  font: 550 11px var(--sans);
+  font: 550 11px sans-serif;
+  font-family: var(--sans);
   cursor: pointer;
 }
 .sel:hover {
@@ -3867,7 +3884,8 @@ body.dock-target .top {
 }
 .cmd-input::placeholder {
   color: var(--faint);
-  font: 400 12.5px var(--sans);
+  font: 400 12.5px sans-serif;
+  font-family: var(--sans);
   letter-spacing: 0;
 }
 .cmd-suggest {
@@ -3920,7 +3938,8 @@ body.dock-target .top {
   border-bottom-width: 2px;
   border-radius: 4px;
   color: var(--text);
-  font: 500 10.5px var(--sans);
+  font: 500 10.5px sans-serif;
+  font-family: var(--sans);
 }
 .cmd-sugg-hint kbd:not(:first-child) {
   margin-left: 6px;
@@ -3929,7 +3948,8 @@ body.dock-target .top {
   margin-left: -2px;
 }
 .cmd-status {
-  font: 500 11.5px var(--sans);
+  font: 500 11.5px sans-serif;
+  font-family: var(--sans);
 }
 
 /* ---------- the desk and its windows ---------- */
@@ -3951,7 +3971,8 @@ body.dock-target .top {
 }
 .ws-empty-title {
   color: var(--bright);
-  font: 650 17px var(--sans);
+  font: 650 17px sans-serif;
+  font-family: var(--sans);
   letter-spacing: -0.01em;
 }
 .ws-empty-sub {
@@ -4044,7 +4065,8 @@ button.win-code:hover svg {
 .win-name {
   gap: 9px;
   color: var(--bright);
-  font: 600 12px var(--sans);
+  font: 600 12px sans-serif;
+  font-family: var(--sans);
 }
 .win-name b {
   font-weight: 650;
@@ -4053,7 +4075,8 @@ button.win-code:hover svg {
   font-weight: 600;
 }
 .win-mcap {
-  font: 500 11px var(--sans);
+  font: 500 11px sans-serif;
+  font-family: var(--sans);
 }
 .win-mcap b {
   color: var(--text);
@@ -4102,7 +4125,8 @@ button.win-code:hover svg {
   border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
   border-radius: 4px;
   background: color-mix(in srgb, currentColor 9%, transparent);
-  font: 650 10px var(--sans);
+  font: 650 10px sans-serif;
+  font-family: var(--sans);
   letter-spacing: 0.04em;
 }
 .badge.big {
@@ -4118,7 +4142,8 @@ button.win-code:hover svg {
   border-radius: 3px;
   background: rgba(110, 168, 255, 0.13);
   color: var(--info);
-  font: 650 9px var(--sans);
+  font: 650 9px sans-serif;
+  font-family: var(--sans);
 }
 .empty {
   padding: 28px 20px;
@@ -4151,7 +4176,8 @@ button.win-code:hover svg {
   background: var(--panel);
   border-bottom: 1px solid var(--line);
   color: var(--muted);
-  font: 600 10px var(--sans);
+  font: 600 10px sans-serif;
+  font-family: var(--sans);
   letter-spacing: 0.07em;
   text-transform: uppercase;
 }
@@ -4180,7 +4206,8 @@ button.win-code:hover svg {
   padding: 12px 10px 6px;
   border-bottom: 1px solid var(--line);
   color: var(--muted);
-  font: 600 10px var(--sans);
+  font: 600 10px sans-serif;
+  font-family: var(--sans);
   letter-spacing: 0.08em;
 }
 .wl-act {
@@ -4245,12 +4272,14 @@ button.win-code:hover svg {
 .ctx {
   min-width: 244px;
   padding: 5px;
-  font: 12px var(--sans);
+  font: 12px sans-serif;
+  font-family: var(--sans);
 }
 .ctx-head {
   padding: 8px 9px 4px;
   color: var(--muted);
-  font: 600 10px var(--sans);
+  font: 600 10px sans-serif;
+  font-family: var(--sans);
   letter-spacing: 0.08em;
 }
 .ctx-head:not(:first-child) {
@@ -4275,7 +4304,8 @@ button.win-code:hover svg {
 }
 .ctx-hint {
   color: var(--muted);
-  font: 500 10.5px var(--sans);
+  font: 500 10.5px sans-serif;
+  font-family: var(--sans);
 }
 .toast {
   bottom: 26px;
@@ -4285,7 +4315,8 @@ button.win-code:hover svg {
   border-radius: var(--r-lg);
   box-shadow: var(--shadow-pop);
   color: var(--bright);
-  font: 500 12px var(--sans);
+  font: 500 12px sans-serif;
+  font-family: var(--sans);
   animation: toast-in 0.18s var(--ease);
 }
 .toast.has-action {
@@ -4296,7 +4327,8 @@ button.win-code:hover svg {
   background: var(--accent);
   border-radius: var(--r-sm);
   color: var(--accent-ink);
-  font: 650 11.5px var(--sans);
+  font: 650 11.5px sans-serif;
+  font-family: var(--sans);
 }
 .toast button:hover {
   background: var(--accent-hi);
@@ -4309,7 +4341,8 @@ button.win-code:hover svg {
   border-radius: var(--r-lg) var(--r-lg) 0 0;
   color: var(--bright);
   caret-color: var(--accent);
-  font: 500 13px var(--sans);
+  font: 500 13px sans-serif;
+  font-family: var(--sans);
 }
 .ind-input::placeholder {
   color: var(--faint);
@@ -4327,7 +4360,8 @@ button.win-code:hover svg {
   background: var(--panel-4);
 }
 .coin-item b {
-  font: 650 12px var(--sans);
+  font: 650 12px sans-serif;
+  font-family: var(--sans);
 }
 .coin-item .muted.small {
   color: var(--muted);
@@ -4339,7 +4373,8 @@ button.win-code:hover svg {
   padding: 8px 13px;
 }
 .ind-add {
-  font: 550 11px var(--sans);
+  font: 550 11px sans-serif;
+  font-family: var(--sans);
 }
 .ind-empty {
   padding: 16px 12px;
@@ -4425,7 +4460,8 @@ button.win-code:hover svg {
 .pm-toggle {
   height: 20px;
   border-radius: var(--r-xs);
-  font: 700 10px var(--sans);
+  font: 700 10px sans-serif;
+  font-family: var(--sans);
   letter-spacing: 0.05em;
 }
 .pm-toggle.on {
@@ -4433,13 +4469,16 @@ button.win-code:hover svg {
 }
 .mkt-card {
   padding: 11px 12px;
-  font: 11.5px var(--sans);
+  font: 11.5px sans-serif;
+  font-family: var(--sans);
 }
 .mkt-now {
-  font: 650 14px var(--sans);
+  font: 650 14px sans-serif;
+  font-family: var(--sans);
 }
 .mkt-tag {
-  font: 700 9.5px var(--sans);
+  font: 700 9.5px sans-serif;
+  font-family: var(--sans);
   letter-spacing: 0.04em;
 }
 /* drawing toolbar */
@@ -4488,7 +4527,8 @@ button.win-code:hover svg {
   border-radius: var(--r-sm);
   box-shadow: 0 10px 28px -6px rgba(0, 0, 0, 0.7);
   color: var(--bright);
-  font: 500 11.5px/1.3 var(--sans);
+  font: 500 11.5px/1.3 sans-serif;
+  font-family: var(--sans);
 }
 .dt-tip.right::before {
   display: none;
@@ -4527,7 +4567,8 @@ button.win-code:hover svg {
   opacity: 1;
 }
 .liq-conn {
-  font: 500 10.5px var(--sans);
+  font: 500 10.5px sans-serif;
+  font-family: var(--sans);
 }
 .liq-calc {
   gap: 8px;
@@ -4536,7 +4577,8 @@ button.win-code:hover svg {
   font-size: 11px;
 }
 .liq-calc .muted {
-  font: 600 10px var(--sans);
+  font: 600 10px sans-serif;
+  font-family: var(--sans);
   letter-spacing: 0.07em;
 }
 .tape-row {
@@ -4549,7 +4591,8 @@ button.win-code:hover svg {
   background: var(--panel);
   border-bottom: 1px solid var(--line);
   color: var(--muted);
-  font: 600 10px var(--sans);
+  font: 600 10px sans-serif;
+  font-family: var(--sans);
   letter-spacing: 0.07em;
   text-transform: uppercase;
 }
@@ -4582,10 +4625,12 @@ button.win-code:hover svg {
   border-radius: var(--r-lg);
 }
 .vb-head b {
-  font: 700 14px var(--sans);
+  font: 700 14px sans-serif;
+  font-family: var(--sans);
 }
 .vb-section-label {
-  font: 600 10px var(--sans);
+  font: 600 10px sans-serif;
+  font-family: var(--sans);
   letter-spacing: 0.07em;
 }
 .vb-section-label i {
@@ -4598,7 +4643,8 @@ button.win-code:hover svg {
   overflow: visible;
 }
 .gz {
-  font: 600 9px var(--sans);
+  font: 600 9px sans-serif;
+  font-family: var(--sans);
   letter-spacing: 0.08em;
 }
 .gz:first-child {
@@ -4608,7 +4654,8 @@ button.win-code:hover svg {
   border-radius: 0 5px 5px 0;
 }
 .vb-stats label {
-  font: 500 10.5px var(--sans);
+  font: 500 10.5px sans-serif;
+  font-family: var(--sans);
 }
 .vb-stats b {
   font-size: 13px;
@@ -4683,7 +4730,8 @@ button.win-code:hover svg {
   background: var(--panel-2);
 }
 .fullmap-title {
-  font: 650 13px var(--sans);
+  font: 650 13px sans-serif;
+  font-family: var(--sans);
 }
 .fullmap-close,
 .lm-refresh {
@@ -4696,7 +4744,8 @@ button.win-code:hover svg {
   border: 1px solid var(--line-2);
   border-radius: var(--r-sm);
   color: var(--text);
-  font: 550 11.5px var(--sans);
+  font: 550 11.5px sans-serif;
+  font-family: var(--sans);
 }
 .fullmap-close:hover,
 .lm-refresh:hover {
@@ -4711,7 +4760,8 @@ button.win-code:hover svg {
 .fullmap-half-head {
   height: 26px;
   padding: 5px 12px;
-  font: 700 11px var(--sans);
+  font: 700 11px sans-serif;
+  font-family: var(--sans);
   letter-spacing: 0.08em;
 }
 .fullmap-half-map {
@@ -4747,7 +4797,8 @@ button.win-code:hover svg {
 }
 .about-stats label,
 .card-stats label {
-  font: 500 10.5px var(--sans);
+  font: 500 10.5px sans-serif;
+  font-family: var(--sans);
 }
 .about-body {
   padding: 12px 14px 16px;
@@ -4811,7 +4862,8 @@ button.win-code:hover svg {
 .help h4 {
   margin: 20px 0 8px;
   color: var(--muted);
-  font: 600 10px var(--sans);
+  font: 600 10px sans-serif;
+  font-family: var(--sans);
   letter-spacing: 0.09em;
   text-transform: uppercase;
 }
@@ -4871,7 +4923,8 @@ button.win-code:hover svg {
   padding: 6px 6px 6px 14px;
   background: rgba(20, 23, 30, 0.92);
   border: 1px solid var(--accent-line);
-  font: 550 12px var(--sans);
+  font: 550 12px sans-serif;
+  font-family: var(--sans);
   color: var(--bright);
 }
 .update-banner b {
@@ -4904,7 +4957,8 @@ button.win-code:hover svg {
 .liqbar-k {
   min-width: 22px;
   color: var(--muted);
-  font: 600 10px/1.6 var(--sans);
+  font: 600 10px/1.6 sans-serif;
+  font-family: var(--sans);
   letter-spacing: 0.07em;
   text-transform: uppercase;
 }
@@ -4913,7 +4967,8 @@ button.win-code:hover svg {
   font-style: normal;
 }
 .liqbar-top i {
-  font: 500 11px var(--sans);
+  font: 500 11px sans-serif;
+  font-family: var(--sans);
   opacity: 0.75;
 }
 .liq-conn {
@@ -5084,7 +5139,8 @@ button.win-code:hover svg {
   border: 0;
   border-radius: 4px;
   background: rgba(0, 0, 0, 0.28);
-  font: 700 10px var(--sans);
+  font: 700 10px sans-serif;
+  font-family: var(--sans);
 }
 
 /* liquidation rows: the "on chart" star is an icon, centred in its column */
