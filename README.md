@@ -76,7 +76,8 @@ RVOL = bar volume ÷ average bar volume over the lookback (24h for intraday, 7d 
 - Market caps: circulating supply from CoinGecko's free API (`/coins/markets`, top 500, refreshed every 30 min) × live Binance price. See `src/lib/mcap.ts`.
 - Contract addresses (the copy icon beside a coin's name): a list built into the app, `src/data/contracts.json`, made by `node scripts/contracts.mjs` (run it now and then so new listings are in it). A coin only gets an address when its ticker and its price both match the exchange; a coin missing from the list is looked up once on CoinGecko. See `src/lib/contracts.ts`.
 
-- 1s candles come from Binance spot (`api.binance.com`, `stream.binance.com`), because futures has no 1s interval.
+- Timeframes: every one Binance has (1s, 1m, 3m, 5m, 15m, 30m, 1H, 2H, 4H, 6H, 8H, 12H, 1D, 3D, 1W, 1M) plus 15s. The most used sit in a chart's title bar; the ▾ after them opens the full list.
+- 1s candles come from Binance spot (`api.binance.com`, `stream.binance.com`), because futures has no 1s interval. 15s is not a Binance timeframe: it is put together from those 1s candles (15 at a time, so four of them equal Binance's 1m candle exactly). A coin with no spot market gets its 1s and 15s candles from its perp trades instead (the last ~8000, more when the chart is scrolled back).
 - Binance USDⓈ-M perps: REST `fapi.binance.com`; websocket `wss://fstream.binance.com/market/stream`. The old `/stream` path connects but sends nothing.
 - Liquidations: Binance `!forceOrder@arr`, Bybit `allLiquidation.*`, OKX `liquidation-orders`. OKX REST backfills up to 24h on load. All of it is kept in localStorage as a rolling 24h window.
 - Hyperliquid: `api.hyperliquid.xyz/info` (read-only). All HL code lives in `src/lib/hyperliquid.ts`.

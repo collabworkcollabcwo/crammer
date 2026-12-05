@@ -506,37 +506,86 @@ export function coinForOkxBase(base: string): Coin | null {
   return null;
 }
 
-export type Interval = '1s' | '1m' | '5m' | '15m' | '1h' | '2h' | '4h' | '1d' | '1w';
-export const INTERVALS: Interval[] = ['1s', '1m', '5m', '15m', '1h', '2h', '4h', '1d', '1w'];
+/**
+ * Chart timeframes: every one Binance has, plus 15s (which Binance doesn't have: it is put together
+ * from 1s candles).
+ */
+export type Interval = '1s' | '15s' | '1m' | '3m' | '5m' | '15m' | '30m' | '1h' | '2h' | '4h' | '6h' | '8h' | '12h' | '1d' | '3d' | '1w' | '1M';
+export const INTERVALS: Interval[] = ['1s', '15s', '1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '8h', '12h', '1d', '3d', '1w', '1M'];
+/** the ones always in a chart window's title bar; the others open from the button after them */
+export const MAIN_INTERVALS: Interval[] = ['1s', '15s', '1m', '5m', '15m', '1h', '2h', '4h', '1d', '1w'];
+/** the full list as the timeframe menu groups it */
+export const INTERVAL_GROUPS: { name: string; list: Interval[] }[] = [
+  { name: 'Seconds', list: ['1s', '15s'] },
+  { name: 'Minutes', list: ['1m', '3m', '5m', '15m', '30m'] },
+  { name: 'Hours', list: ['1h', '2h', '4h', '6h', '8h', '12h'] },
+  { name: 'Days', list: ['1d', '3d', '1w', '1M'] },
+];
 export const INTERVAL_MS: Record<Interval, number> = {
   '1s': 1_000,
+  '15s': 15_000,
   '1m': 60_000,
+  '3m': 180_000,
   '5m': 300_000,
   '15m': 900_000,
+  '30m': 1_800_000,
   '1h': 3_600_000,
   '2h': 7_200_000,
   '4h': 14_400_000,
+  '6h': 21_600_000,
+  '8h': 28_800_000,
+  '12h': 43_200_000,
   '1d': 86_400_000,
+  '3d': 259_200_000,
   '1w': 604_800_000,
+  // a month isn't one length; 30 days is close enough for what this is used for (how far along a candle is)
+  '1M': 2_592_000_000,
 };
-export const INTERVAL_LABEL: Record<Interval, string> = { '1s': '1s', '1m': '1m', '5m': '5m', '15m': '15m', '1h': '1H', '2h': '2H', '4h': '4H', '1d': '1D', '1w': '1W' };
+export const INTERVAL_LABEL: Record<Interval, string> = {
+  '1s': '1s',
+  '15s': '15s',
+  '1m': '1m',
+  '3m': '3m',
+  '5m': '5m',
+  '15m': '15m',
+  '30m': '30m',
+  '1h': '1H',
+  '2h': '2H',
+  '4h': '4H',
+  '6h': '6H',
+  '8h': '8H',
+  '12h': '12H',
+  '1d': '1D',
+  '3d': '3D',
+  '1w': '1W',
+  '1M': '1M',
+};
 
-/** 1s candles only exist on Binance spot, not on USDⓈ-M futures. */
-export const isSpotInterval = (i: Interval) => i === '1s';
+/** The seconds timeframes. They only exist on Binance spot (1s; 15s is made from it), not on USDⓈ-M futures. */
+export const isSpotInterval = (i: Interval) => i === '1s' || i === '15s';
 
-/** Parse user timeframe input like "1S", "15", "15m", "1h", "H", "4H", "D", "W" */
+/** Parse user timeframe input like "1S", "15S", "15", "15m", "1h", "H", "4H", "D", "W", "MO" */
 export function parseInterval(s: string): Interval | null {
   const t = s.trim().toLowerCase();
   const map: Record<string, Interval> = {
     '1s': '1s', s: '1s', sec: '1s',
+    '15s': '15s', '15sec': '15s',
     '1': '1m', '1m': '1m',
+    '3': '3m', '3m': '3m',
     '5': '5m', '5m': '5m',
     '15': '15m', '15m': '15m',
+    '30': '30m', '30m': '30m',
     '60': '1h', '1h': '1h', h: '1h',
     '120': '2h', '2h': '2h',
     '240': '4h', '4h': '4h',
+    '360': '6h', '6h': '6h',
+    '480': '8h', '8h': '8h',
+    '720': '12h', '12h': '12h',
     d: '1d', '1d': '1d',
+    '3d': '3d',
     w: '1w', '1w': '1w',
+    // "1M" typed in capitals still means one minute here, as it always has: a month is MO
+    mo: '1M', '1mo': '1M', month: '1M', '1month': '1M',
   };
   return map[t] ?? null;
 }
