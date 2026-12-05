@@ -32,7 +32,8 @@ body,
   height: 100%;
   background: var(--bg);
   color: var(--text);
-  font: 12px/1.4 var(--mono);
+  font: 12px/1.4 monospace;
+  font-family: var(--mono);
   overflow: hidden;
   -webkit-font-smoothing: antialiased;
 }
@@ -255,7 +256,8 @@ body.dragging * {
   border: 0;
   outline: 0;
   color: var(--accent);
-  font: 600 13px var(--mono);
+  font: 600 13px monospace;
+  font-family: var(--mono);
   letter-spacing: 0.04em;
   caret-color: var(--accent);
 }
@@ -513,7 +515,8 @@ body.dragging * {
   color: var(--text);
   border: 1px solid var(--line-2);
   border-radius: 3px;
-  font: 10.5px var(--mono);
+  font: 10.5px monospace;
+  font-family: var(--mono);
   padding: 2px 4px;
 }
 
@@ -1285,7 +1288,8 @@ body.dragging * {
   border-bottom: 1px solid var(--line-2);
   outline: 0;
   color: var(--accent);
-  font: 600 12px var(--mono);
+  font: 600 12px monospace;
+  font-family: var(--mono);
   padding: 8px 10px;
 }
 .ind-list {
@@ -1544,7 +1548,8 @@ body.dragging * {
   border: 1px solid var(--line-2);
   border-radius: 3px;
   color: var(--accent);
-  font: 600 11px var(--mono);
+  font: 600 11px monospace;
+  font-family: var(--mono);
   padding: 2px 4px;
   outline: 0;
 }
@@ -1886,7 +1891,8 @@ span.pin.on {
   border: 0;
   border-radius: 999px;
   padding: 3px 12px;
-  font: 700 11.5px var(--mono);
+  font: 700 11.5px monospace;
+  font-family: var(--mono);
   cursor: pointer;
 }
 .undo-btns {
@@ -2058,7 +2064,8 @@ span.pin.on {
   position: absolute;
   right: 2px;
   bottom: 1px;
-  font: 700 8px var(--mono);
+  font: 700 8px monospace;
+  font-family: var(--mono);
   font-style: normal;
 }
 .dt-sep {
@@ -2293,7 +2300,8 @@ span.pin.on {
   border: 1px solid var(--line-2);
   border-radius: 3px;
   color: var(--bright);
-  font: 600 12px var(--mono);
+  font: 600 12px monospace;
+  font-family: var(--mono);
 }
 .ind-sub {
   margin-bottom: 5px;
@@ -2379,7 +2387,8 @@ span.pin.on {
 }
 .about-title span {
   color: var(--muted);
-  font: 11px var(--mono);
+  font: 11px monospace;
+  font-family: var(--mono);
 }
 .about-x {
   background: transparent;
@@ -2409,7 +2418,8 @@ span.pin.on {
 }
 .about-stats b {
   color: var(--bright);
-  font: 600 12px var(--mono);
+  font: 600 12px monospace;
+  font-family: var(--mono);
 }
 .about-body {
   flex: 1;
@@ -2533,12 +2543,14 @@ span.pin.on {
   padding: 1px 7px;
   border: 1px solid rgba(255, 255, 255, 0.5);
   border-radius: 3px;
-  font: 700 10px var(--mono);
+  font: 700 10px monospace;
+  font-family: var(--mono);
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
 .card-sym {
-  font: 800 44px/1.1 var(--mono);
+  font: 800 44px/1.1 monospace;
+  font-family: var(--mono);
   letter-spacing: -0.01em;
 }
 .card-name {
@@ -2547,10 +2559,12 @@ span.pin.on {
 }
 .card-px {
   margin-top: 6px;
-  font: 700 24px var(--mono);
+  font: 700 24px monospace;
+  font-family: var(--mono);
 }
 .card-chg {
-  font: 600 14px var(--mono);
+  font: 600 14px monospace;
+  font-family: var(--mono);
   opacity: 0.95;
 }
 .card-stats {
@@ -2571,7 +2585,8 @@ span.pin.on {
 }
 .card-stats b {
   color: var(--bright);
-  font: 600 12px var(--mono);
+  font: 600 12px monospace;
+  font-family: var(--mono);
 }
 .card-about {
   flex: 1;
@@ -2874,7 +2889,8 @@ body.dock-target .dock-hint {
   border-radius: 3px;
   background: var(--panel-2);
   color: var(--muted);
-  font: 700 10px var(--mono, monospace);
+  font: 700 10px monospace;
+  font-family: var(--mono, monospace);
   letter-spacing: 0.04em;
   cursor: pointer;
 }
@@ -2957,7 +2973,8 @@ body.dock-target .dock-hint {
   display: grid;
   place-items: center;
   border-radius: 3px;
-  font: 700 9.5px var(--mono, monospace);
+  font: 700 9.5px monospace;
+  font-family: var(--mono, monospace);
   border: 1px solid var(--line-2);
   color: var(--muted);
 }
@@ -3035,7 +3052,8 @@ b.mkt-regular {
   gap: 6px;
   padding: 4px 10px;
   border-radius: 999px;
-  font: 600 11px var(--mono);
+  font: 600 11px monospace;
+  font-family: var(--mono);
   color: #e9eef5;
   background: rgba(12, 16, 24, 0.72);
   backdrop-filter: blur(8px);
@@ -3071,7 +3089,8 @@ b.mkt-regular {
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   border: 1px solid rgba(255, 255, 255, 0.06);
-  font: 10px var(--mono);
+  font: 10px monospace;
+  font-family: var(--mono);
   color: rgba(190, 198, 210, 0.75);
 }
 .lm-grad {
@@ -3105,7 +3124,8 @@ b.mkt-regular {
   border: 1px solid rgba(255, 255, 255, 0.09);
   box-shadow: 0 12px 34px rgba(0, 0, 0, 0.5);
   pointer-events: none;
-  font: 11px var(--mono);
+  font: 11px monospace;
+  font-family: var(--mono);
   color: rgba(190, 198, 210, 0.85);
 }
 .lm-tip-time {
@@ -3195,7 +3215,8 @@ b.mkt-regular {
   -webkit-backdrop-filter: blur(10px);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
   color: #e9eef5;
-  font: 600 12px var(--mono, monospace);
+  font: 600 12px monospace;
+  font-family: var(--mono, monospace);
   cursor: pointer;
   animation: update-pulse 1.8s ease-in-out infinite;
 }

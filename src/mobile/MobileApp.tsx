@@ -12,7 +12,10 @@ import './mobile.css';
 import { UpdateBanner } from '../components/UpdateBanner';
 import { pushBack } from './back';
 import { tap } from './shared';
+import { keepTextSizes } from './textZoom';
 
+// before anything is shown: the Android app enlarges text by the phone's font-size setting
+keepTextSizes();
 startMarket();
 startSynthetic();
 

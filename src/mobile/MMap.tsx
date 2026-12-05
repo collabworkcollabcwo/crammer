@@ -6,9 +6,11 @@ import { market } from '../lib/market';
 import { marketCap, useSupply } from '../lib/mcap';
 import { NOT_MOVERS, topMovers } from '../lib/movers';
 import { useStore } from '../lib/store';
+import { MONO } from '../lib/theme';
 import { capBiggest, pctColor, squarify } from '../lib/treemap';
 import { useAllCoins, type Coin } from '../lib/symbols';
 import { Chips, tap, TfChips } from './shared';
+import { unzoom } from './textZoom';
 
 type View = 'gainers' | 'losers' | 'volume' | 'top';
 const VIEWS: { id: View; label: string }[] = [
@@ -19,6 +21,29 @@ const VIEWS: { id: View; label: string }[] = [
 ];
 const TILES = 26; // fewer than desktop so every square stays tappable
 const GAP = 3;
+
+const nameWidths = new Map<string, number>();
+let ruler: CanvasRenderingContext2D | null | undefined;
+/**
+ * How wide a coin's name is in the squares' bold type, as a multiple of the text size. It is measured,
+ * not guessed: phones don't share one typeface, and names like 币安人生 are far wider than their length.
+ */
+function nameWidth(name: string): number {
+  let w = nameWidths.get(name);
+  if (w == null) {
+    if (ruler === undefined) {
+      ruler = document.createElement('canvas').getContext('2d');
+      // a typeface that finishes loading later changes the widths
+      document.fonts?.ready.then(() => nameWidths.clear()).catch(() => {});
+    }
+    if (ruler) {
+      ruler.font = `800 100px ${MONO}`;
+      w = ruler.measureText(name).width / 100;
+    } else w = [...name].reduce((a, ch) => a + (ch.charCodeAt(0) > 0x2e7f ? 1 : 0.62), 0);
+    nameWidths.set(name, w);
+  }
+  return w;
+}
 
 /** The heatmap: squares sized by what the view is about, colored by the % change over the timeframe. */
 export function MMap({ onOpen }: { onOpen: (c: Coin) => void }) {
@@ -89,7 +114,8 @@ export function MMap({ onOpen }: { onOpen: (c: Coin) => void }) {
           const pct = pctOf(r.coin);
           const vol = volOf(r.coin);
           const side = Math.min(r.w, r.h);
-          const fs = Math.max(10, Math.min(24, side / 3.6));
+          // as big as the square allows, and never wider than it (a little air on both sides)
+          const fs = Math.max(8, Math.min(24, side / 3.6, (r.w - GAP - 8) / (nameWidth(r.coin) * 1.05)));
           const line2 = view === 'volume' ? fmtUsd(vol?.usd) : view === 'top' ? fmtUsd(capOf(r.coin)) : pct == null ? '…' : fmtPct(pct, Math.abs(pct) >= 100 ? 0 : 1);
           const line3 = view === 'volume' || view === 'top' ? (pct == null ? '' : fmtPct(pct, 1)) : '';
           // top coins also say how much money was traded over the timeframe
@@ -105,11 +131,11 @@ export function MMap({ onOpen }: { onOpen: (c: Coin) => void }) {
               }}
             >
               {r.w > 34 && r.h > 22 && (
-                <span className="m-tile-label" style={{ fontSize: fs }}>
+                <span className="m-tile-label" style={{ fontSize: unzoom(fs) }}>
                   <b>{r.coin}</b>
-                  {r.h > 40 && <span style={{ fontSize: Math.max(10, fs * 0.62) }}>{line2}</span>}
-                  {volLine && <i style={{ fontSize: Math.max(9, fs * 0.5) }}>{volLine}</i>}
-                  {r.h > (volLine ? 78 : 62) && r.w > 60 && line3 && <i style={{ fontSize: Math.max(9, fs * 0.5) }}>{line3}</i>}
+                  {r.h > 40 && <span style={{ fontSize: unzoom(Math.max(Math.min(10, fs), fs * 0.62)) }}>{line2}</span>}
+                  {volLine && <i style={{ fontSize: unzoom(Math.max(9, fs * 0.5)) }}>{volLine}</i>}
+                  {r.h > (volLine ? 78 : 62) && r.w > 60 && line3 && <i style={{ fontSize: unzoom(Math.max(9, fs * 0.5)) }}>{line3}</i>}
                 </span>
               )}
             </button>
