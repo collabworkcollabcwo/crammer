@@ -19,6 +19,7 @@ import java.util.Arrays;
  * TEST BUILDS ONLY (not in the released APK). Hosts the real widget the way a launcher does, at several
  * sizes and coin counts at once, so layout and live updates can be checked on an emulator.
  * Needs: adb shell appwidget grantbind --package com.crammer.app --user 0
+ * One widget with coins of your choice instead: am start -n com.crammer.app/.WidgetTestHost --es coins SOFI,BTC
  */
 public class WidgetTestHost extends Activity {
     private AppWidgetHost host;
@@ -46,7 +47,8 @@ public class WidgetTestHost extends Activity {
         col.setBackgroundColor(0xFF2B3A55);
         col.setPadding(0, dp(40), 0, dp(20));
 
-        for (Object[] c : CASES) {
+        String own = getIntent().getStringExtra("coins");
+        for (Object[] c : own == null ? CASES : new Object[][]{{340, 190, own}}) {
             int w = (Integer) c[0];
             int h = (Integer) c[1];
             int id = host.allocateAppWidgetId();

@@ -5,12 +5,13 @@ import java.text.DecimalFormatSymbols;
 import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 
-/** Latest live prices, shared between the stream (writer) and the widgets (readers). */
+/** Latest live prices, shared between the stream and the snapshot (writers) and the widgets (readers). */
 final class Prices {
     static final class Quote {
         volatile double last; // latest traded price
         volatile double open24; // price 24h ago, for the % change
         volatile long ts; // when `last` arrived (ms)
+        private long at; // the exchange's own time for `last` (ms on its clock): which of two prices is the newer
     }
 
     private static final ConcurrentHashMap<String, Quote> MAP = new ConcurrentHashMap<>();
@@ -34,12 +35,38 @@ final class Prices {
         return q;
     }
 
-    static void setLast(String coin, double last) {
+    /**
+     * A price, with the exchange's own time for it. Prices come from three places (the candle feed, the
+     * ticker feed, and the current price asked for when the stream is opened) and can arrive in any
+     * order, so the one kept is the newest by the exchange's clock: one older than the price held is
+     * dropped. `at` 0 = no time known; such a price is taken as it comes.
+     */
+    static void setLast(String coin, double last, long at) {
         if (!(last > 0)) return;
         Quote q = of(coin);
-        q.last = last;
-        q.ts = System.currentTimeMillis();
-        lastTick = q.ts;
+        long now = System.currentTimeMillis();
+        synchronized (q) {
+            if (at > 0) {
+                if (at < q.at) return;
+                q.at = at;
+            }
+            q.last = last;
+            q.ts = now;
+        }
+        lastTick = now;
+    }
+
+    /**
+     * A new connection starts: forget the times. They only put in order what one connection and the
+     * price asked for with it bring; whatever arrives first on the new one is shown, so nothing can
+     * ever hold a price in place.
+     */
+    static void newStream() {
+        for (Quote q : MAP.values()) {
+            synchronized (q) {
+                q.at = 0;
+            }
+        }
     }
 
     static void setOpen24(String coin, double open) {
