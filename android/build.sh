@@ -8,8 +8,8 @@ SDK="${ANDROID_SDK_ROOT:-/opt/homebrew/share/android-commandlinetools}"
 BT="$SDK/build-tools/35.0.0"
 PLATFORM="$SDK/platforms/android-34/android.jar"
 # bump both for every release, or phones won't take the update (the app compares VERSION_NAME with the GitHub tag)
-VERSION_CODE="${VERSION_CODE:-4}"
-VERSION_NAME="${VERSION_NAME:-1.3}"
+VERSION_CODE="${VERSION_CODE:-5}"
+VERSION_NAME="${VERSION_NAME:-1.4}"
 OUT="${OUT:-Crammer.apk}"
 B="$(mktemp -d)"
 

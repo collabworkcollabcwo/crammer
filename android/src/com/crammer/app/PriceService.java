@@ -19,6 +19,10 @@ import android.util.Log;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -27,13 +31,21 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * widgets once a second. Runs as a foreground service (that is what the small ongoing notification is),
  * because Android only lets foreground services stay connected in the background.
  * The stream is dropped while the screen is off and resumed the moment it turns on.
+ *
+ * The stream only speaks when a coin trades, so each time it is opened the coins' current prices are
+ * also asked for once (askPrices): the widget is right from the first second, not from each coin's next
+ * trade.
  */
 public class PriceService extends Service {
     private static final String TAG = "Crammer";
     private static final String CHANNEL = "live_prices";
     private static final int NOTE_ID = 1;
     private static final String HOST = "fstream.binance.com";
+    private static final String REST = "https://fapi.binance.com";
     private static final long REDRAW_MS = 1000;
+    /** the wait before connecting again after a failure: doubles with every failure in a row, up to the second number */
+    private static final long RETRY_FIRST_MS = 500;
+    private static final long RETRY_MAX_MS = 15_000;
 
     private final Object lock = new Object();
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -41,8 +53,10 @@ public class PriceService extends Service {
     private volatile boolean running;
     private volatile boolean screenOn = true;
     private volatile MiniWs ws;
+    /** the connection was closed from here (screen off, other coins, shutdown), not lost */
+    private volatile boolean dropped;
     private volatile String key = "";
-    private long lastRedraw;
+    private volatile long lastRedraw;
     private Thread worker;
 
     private final BroadcastReceiver screen = new BroadcastReceiver() {
@@ -145,7 +159,7 @@ public class PriceService extends Service {
     }
 
     private void loop() {
-        long backoff = 1000;
+        long retry = RETRY_FIRST_MS;
         while (running) {
             TreeSet<String> coins = Prefs.allCoins(this);
             if (coins.isEmpty()) {
@@ -153,17 +167,23 @@ public class PriceService extends Service {
                 return;
             }
             if (!screenOn) {
+                retry = RETRY_FIRST_MS;
                 pause(60_000);
                 continue;
             }
             String k = keyOf(coins);
             key = k;
             MiniWs w = new MiniWs();
+            dropped = false;
             ws = w;
+            long began = System.currentTimeMillis();
             long connectedAt = 0;
             try {
+                Prices.newStream();
+                askPrices(w, coins);
                 w.connect(HOST, "/market/stream?streams=" + k);
                 connectedAt = System.currentTimeMillis();
+                Log.d(TAG, "stream connected in " + (connectedAt - began) + " ms");
                 w.readLoop(this::onMessage);
             } catch (Exception e) {
                 Log.d(TAG, "stream ended: " + e);
@@ -172,9 +192,63 @@ public class PriceService extends Service {
                 ws = null;
             }
             if (!running) return;
-            // a link that held for a while reconnects at once; repeated failures back off (max 15s)
-            backoff = connectedAt > 0 && System.currentTimeMillis() - connectedAt > 10_000 ? 1000 : Math.min(15_000, backoff * 2);
-            if (screenOn && k.equals(keyOf(Prefs.allCoins(this)))) pause(backoff);
+            // Closed from here (the screen went off, the coins changed): that is not a failure. Carry on
+            // at once, and the next real failure starts with the short wait again. Counting these as
+            // failures made a few short looks at the phone push the wait up to its 15 seconds.
+            if (dropped || !screenOn || !k.equals(keyOf(Prefs.allCoins(this)))) {
+                retry = RETRY_FIRST_MS;
+                continue;
+            }
+            // a link that held for a while and then broke also starts with the short wait
+            if (connectedAt > 0 && System.currentTimeMillis() - connectedAt > 10_000) retry = RETRY_FIRST_MS;
+            pause(retry);
+            retry = Math.min(RETRY_MAX_MS, retry * 2);
+        }
+    }
+
+    /**
+     * Binance's feeds only speak when a coin trades: a busy coin within a quarter of a second, a quiet
+     * one perhaps not for a minute. Until then the widget would show nothing for it or, after the screen
+     * was off, its price from before. So every time the stream is opened each coin's current price is
+     * asked for as well, once. That answer and the feed can arrive in either order; Prices.setLast keeps
+     * the newer of the two.
+     */
+    private void askPrices(final MiniWs w, final TreeSet<String> coins) {
+        Thread t = new Thread(() -> {
+            long began = System.currentTimeMillis();
+            int got = 0;
+            for (String coin : coins) {
+                try {
+                    if (ws != w) return; // that connection is over; the next one asks again
+                    JSONObject j = new JSONObject(get(REST + "/fapi/v1/ticker/24hr?symbol=" + coin + "USDT"));
+                    if (ws != w) return;
+                    Prices.setOpen24(coin, j.optDouble("openPrice", 0));
+                    // closeTime: when the coin last traded, on the exchange's clock
+                    Prices.setLast(coin, j.optDouble("lastPrice", 0), j.optLong("closeTime"));
+                    got++;
+                    queueRedraw();
+                } catch (Exception e) {
+                    Log.d(TAG, "no current price for " + coin + ": " + e);
+                }
+            }
+            Log.d(TAG, "current prices: " + got + " of " + coins.size() + " in " + (System.currentTimeMillis() - began) + " ms");
+        }, "crammer-prices");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** A small GET: the answer is a few hundred bytes. The connection is left open for the next coin. */
+    private static String get(String url) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(6000);
+        c.setReadTimeout(6000);
+        c.setRequestProperty("User-Agent", "Crammer");
+        try (InputStream is = c.getInputStream()) {
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            byte[] b = new byte[2048];
+            int n;
+            while ((n = is.read(b)) > 0) buf.write(b, 0, n);
+            return buf.toString("UTF-8");
         }
     }
 
@@ -185,12 +259,13 @@ public class PriceService extends Service {
             String sym = d.optString("s");
             if (!sym.endsWith("USDT")) return;
             String coin = sym.substring(0, sym.length() - 4);
+            long at = d.optLong("E"); // the exchange's time for this message
             JSONObject k = d.optJSONObject("k");
             if (k != null) {
-                Prices.setLast(coin, k.optDouble("c", 0));
+                Prices.setLast(coin, k.optDouble("c", 0), at);
             } else {
                 Prices.setOpen24(coin, d.optDouble("o", 0));
-                Prices.setLast(coin, d.optDouble("c", 0));
+                Prices.setLast(coin, d.optDouble("c", 0), at);
             }
             queueRedraw();
         } catch (Exception e) {
@@ -217,6 +292,7 @@ public class PriceService extends Service {
     private void closeSocket() {
         final MiniWs w = ws;
         if (w == null) return;
+        dropped = true;
         Thread t = new Thread(w::close, "crammer-close");
         t.setDaemon(true);
         t.start();
