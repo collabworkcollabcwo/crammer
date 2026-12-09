@@ -26,6 +26,8 @@ import { LIQ_LINE_MIN, LIQ_LINES_ALL_MAX, liqOverlay } from '../lib/liqOverlay';
 import { market, useTicker, watchLive } from '../lib/market';
 import { marketCap, useSupply } from '../lib/mcap';
 import { followPrice, offerCandle } from '../lib/livePrice';
+import { candleColor, chartStyle, chartTypeOf, PriceStyle, type ChartColors } from '../lib/chartStyle';
+import { ChartStyleMenu, StyleGlyph } from '../components/ChartStyleMenu';
 import { coinsStore, INTERVAL_LABEL, INTERVAL_MS, isSpotInterval, MAIN_INTERVALS, meta as coinMeta, pairParts, useMyCoins, type Coin, type Interval, isBybitSymbol, pairScale, plainName, isPair } from '../lib/symbols';
 import { TimeframeMenu } from '../components/TimeframeMenu';
 import { CoinSearch } from '../components/CoinSearch';
@@ -38,8 +40,8 @@ import { WindowFrame } from './WindowFrame';
 import { setWinProps, workspace, type Win } from './workspace';
 
 
-function volColor(c: Candle, s?: VolStat) {
-  const base = c.close >= c.open ? UP : DOWN;
+function volColor(c: Candle, s: VolStat | undefined, colors: ChartColors) {
+  const base = candleColor(c, colors);
   if (!s) return alpha(base, 0.45);
   if (s.rvol >= 1.3) return alpha(base, 0.95); // good / heavy volume
   if (s.rvol < 0.7) return alpha(base, 0.22); // thin volume
@@ -63,6 +65,12 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
   const [vsSearch, setVsSearch] = useState(false);
   /** the menu with every timeframe (the title bar shows the most used ones) */
   const [tfMenu, setTfMenu] = useState(false);
+  /** the kind of chart (candles, Heikin Ashi, line…) and the colours: the "Style" menu */
+  const [styleMenu, setStyleMenu] = useState(false);
+  const chartType = chartTypeOf(win.props.chartType);
+  const colors = useStore(chartStyle, (st) => st.colors);
+  const colorsRef = useRef(colors);
+  const styleRef = useRef<PriceStyle | null>(null);
   const basePart = pairParts(coin)?.[0] ?? coin;
   const aboutOpen = !!win.props.about;
   // premarket / after-hours only mean something for US stocks and indexes, on hourly candles or less
@@ -185,6 +193,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
     const vol = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
     chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
     seriesRef.current = { candles, vol };
+    styleRef.current = new PriceStyle(chart, candles, (ms) => toChartTime(ms) as UTCTimestamp);
 
     // big liquidations drawn on the chart (toggled from the Liquidations window)
     const liqLines = new LiqLinesPrimitive({
@@ -369,6 +378,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
       chartRef.current = null;
       seriesRef.current = null;
       indRef.current = [];
+      styleRef.current = null;
     };
   }, []);
 
@@ -473,7 +483,20 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
   useEffect(() => {
     if (knownDecimals == null) return;
     seriesRef.current?.candles.applyOptions({ priceFormat: { type: 'price', precision: knownDecimals, minMove: 1 / 10 ** knownDecimals } });
+    styleRef.current?.syncFormat();
   }, [coin, knownDecimals]);
+
+  /* ---- the kind of chart and its colours ---- */
+  useEffect(() => {
+    colorsRef.current = colors;
+    const s = seriesRef.current;
+    if (!s) return;
+    const data = dataRef.current;
+    styleRef.current?.set(chartType, colors, data.candles);
+    // (the volume bars are the candles' colours)
+    s.vol.setData(data.candles.map((c) => ({ time: toChartTime(c.time) as UTCTimestamp, value: c.quoteVolume, color: volColor(c, data.stats.get(c.time), colors) })));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chartType, colors.up, colors.down, colors.line]);
 
   /* ---- load data + live stream on coin/interval change ---- */
   useEffect(() => {
@@ -499,7 +522,8 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
       data.stats = new Map(stats.map((x) => [x.time, x]));
       data.byTime = new Map(cs.map((c) => [toChartTime(c.time), c]));
       s.candles.setData(cs.map((c) => ({ time: toChartTime(c.time) as UTCTimestamp, open: c.open, high: c.high, low: c.low, close: c.close })));
-      s.vol.setData(cs.map((c) => ({ time: toChartTime(c.time) as UTCTimestamp, value: c.quoteVolume, color: volColor(c, data.stats.get(c.time)) })));
+      styleRef.current?.setData(cs);
+      s.vol.setData(cs.map((c) => ({ time: toChartTime(c.time) as UTCTimestamp, value: c.quoteVolume, color: volColor(c, data.stats.get(c.time), colorsRef.current) })));
       applyIndRef.current(true);
       const last = cs[cs.length - 1];
       if (last) {
@@ -586,7 +610,8 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
               if (st) data.stats.set(c.time, st);
             }
             s.candles.update({ time: t, open: c.open, high: c.high, low: c.low, close: c.close }, true);
-            s.vol.update({ time: t, value: c.quoteVolume, color: volColor(c, data.stats.get(c.time)) }, true);
+            styleRef.current?.update(arr, i, true);
+            s.vol.update({ time: t, value: c.quoteVolume, color: volColor(c, data.stats.get(c.time), colorsRef.current) }, true);
             applyIndRef.current(false, true);
             setLegend((cur) => (cur && cur.c.time === c.time ? { c, stat: data.stats.get(c.time) } : cur));
             return;
@@ -606,7 +631,8 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
             if (st) data.stats.set(c.time, st);
           }
           s.candles.update({ time: t, open: c.open, high: c.high, low: c.low, close: c.close });
-          s.vol.update({ time: t, value: c.quoteVolume, color: volColor(c, data.stats.get(c.time)) });
+          styleRef.current?.update(arr, arr.length - 1);
+          s.vol.update({ time: t, value: c.quoteVolume, color: volColor(c, data.stats.get(c.time), colorsRef.current) });
           applyIndRef.current(false);
           lastLegend.current = { c, stat: data.stats.get(c.time) };
           setLegend((cur) => (!cur || cur.c.time === c.time || cur.c.time === last?.time ? lastLegend.current : cur));
@@ -805,6 +831,10 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
         >
           ⤢
         </button>
+        <button className={`style-btn ${styleMenu ? 'on' : ''}`} onClick={() => setStyleMenu((v) => !v)} title="Chart type and colours — candles, hollow candles, Heikin Ashi, bars, line, step line, area, baseline">
+          <StyleGlyph />
+          Style
+        </button>
         <button className={`draw-btn ${drawOpen ? 'on' : ''}`} onClick={() => setDrawOpen(!drawOpen)} title="Drawing tools — TradingView-style toolbar on the left of the chart">
           ✎ Draw
         </button>
@@ -943,6 +973,13 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
               setTfMenu(false);
             }}
             onClose={() => setTfMenu(false)}
+          />
+        )}
+        {styleMenu && (
+          <ChartStyleMenu
+            type={chartType}
+            onType={(t) => setWinProps(win.id, { chartType: t })}
+            onClose={() => setStyleMenu(false)}
           />
         )}
         {vsSearch && (

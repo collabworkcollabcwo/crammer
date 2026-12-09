@@ -36,6 +36,9 @@ export function HelpWindow({ win, focused }: { win: Win; focused: boolean }) {
             <code>VWAP</code>, <code>MACD</code>. Remove one with ✕ in the chart legend.
           </li>
           <li>
+            Chart type and colours: click <b className="accent">Style</b> on a chart — candles, hollow candles, Heikin Ashi, bars, line, step line, area or baseline, and your own up / down colours.
+          </li>
+          <li>
             <code>4H</code> on its own — change the focused chart's timeframe (1S, 15S, 1, 3, 5, 15, 30, 1H, 2H, 4H, 6H, 8H, 12H, D, 3D, W, MO)
           </li>
           <li>

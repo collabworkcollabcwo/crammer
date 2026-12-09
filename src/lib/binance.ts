@@ -161,7 +161,9 @@ async function fetchPerpSeconds(symbol: string, limit: number, endTime?: number)
 async function freshEnd(symbol: string, rows: Candle[]): Promise<Candle[]> {
   const cut = rows[rows.length - 1];
   const before = rows.slice(0, -1);
-  const made = await secondsFromTrades(symbol, cut.time, before[before.length - 1]?.close).catch(() => null);
+  // (not worth holding the chart up for: when the trades take long, say because the minute's allowance of
+  // requests is used up, the chart opens a few seconds short and the live stream fills them in)
+  const made = await Promise.race([secondsFromTrades(symbol, cut.time, before[before.length - 1]?.close).catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), 2500))]);
   return made && made.length ? [...before, ...made] : rows;
 }
 

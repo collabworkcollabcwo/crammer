@@ -11,6 +11,8 @@ import { INTERVAL_LABEL, INTERVAL_MS, INTERVALS, isSpotInterval, meta, pairParts
 import { alpha, BG, BORDER, DOWN, GRID, MONO, MUTED, toChartTime, UP } from '../lib/theme';
 import { LOOKBACK, VERDICT_INFO, verdictText, verdictTone, volumeStats, type VolStat } from '../lib/volume';
 import { followPrice, offerCandle } from '../lib/livePrice';
+import { candleColor, chartStyle, PriceStyle, setPhoneChartType, type ChartColors, type ChartType } from '../lib/chartStyle';
+import { ChartStyleBody, StyleGlyph } from '../components/ChartStyleMenu';
 import { useBack } from './back';
 import { CopyCA } from '../components/CopyCA';
 import { Chips, CoinSheet, Pct, Star, tap } from './shared';
@@ -44,8 +46,8 @@ function loadInterval(): Interval {
   return saved && INTERVALS.includes(saved) ? saved : '15m';
 }
 
-function volColor(c: Candle, s?: VolStat) {
-  const base = c.close >= c.open ? UP : DOWN;
+function volColor(c: Candle, s: VolStat | undefined, colors: ChartColors) {
+  const base = candleColor(c, colors);
   if (!s) return alpha(base, 0.45);
   if (s.rvol >= 1.3) return alpha(base, 0.95); // good / heavy volume
   if (s.rvol < 0.7) return alpha(base, 0.22); // thin volume
@@ -76,6 +78,13 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
   const [source, setSource] = useState('Binance Perp');
   const [searching, setSearching] = useState(false);
   const [indOpen, setIndOpen] = useState(false);
+  /** the kind of chart (candles, Heikin Ashi, line…) and the colours: the "Style" sheet */
+  const [styleOpen, setStyleOpen] = useState(false);
+  const stylePrefs = useStore(chartStyle, (st) => st);
+  const chartType = stylePrefs.type;
+  const colors = stylePrefs.colors;
+  const colorsRef = useRef(colors);
+  const styleRef = useRef<PriceStyle | null>(null);
 
   const t = useTicker(coin);
   const funding = useStore(market, (s) => s.funding[coin]);
@@ -130,6 +139,7 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
     const vol = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
     chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
     seriesRef.current = { candles, vol };
+    styleRef.current = new PriceStyle(chart, candles, tm);
     chartRef.current = chart;
 
     chart.subscribeCrosshairMove((param) => {
@@ -232,8 +242,21 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
       chartRef.current = null;
       seriesRef.current = null;
       indRef.current = [];
+      styleRef.current = null;
     };
   }, []);
+
+  /* ---- the kind of chart and its colours ---- */
+  useEffect(() => {
+    colorsRef.current = colors;
+    const s = seriesRef.current;
+    if (!s) return;
+    const data = dataRef.current;
+    styleRef.current?.set(chartType, colors, data.candles);
+    // (the volume bars are the candles' colours)
+    s.vol.setData(data.candles.map((c) => ({ time: tm(c.time), value: c.quoteVolume, color: volColor(c, data.stats.get(c.time), colors) })));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chartType, colors.up, colors.down, colors.line]);
 
   /* ---- build indicator series when the list changes ---- */
   useEffect(() => {
@@ -292,7 +315,8 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
       data.stats = new Map(stats.map((x) => [x.time, x]));
       data.byTime = new Map(cs.map((c) => [tm(c.time), c]));
       s.candles.setData(cs.map((c) => ({ time: tm(c.time), open: c.open, high: c.high, low: c.low, close: c.close })));
-      s.vol.setData(cs.map((c) => ({ time: tm(c.time), value: c.quoteVolume, color: volColor(c, data.stats.get(c.time)) })));
+      styleRef.current?.setData(cs);
+      s.vol.setData(cs.map((c) => ({ time: tm(c.time), value: c.quoteVolume, color: volColor(c, data.stats.get(c.time), colorsRef.current) })));
       applyIndRef.current(true);
       const last = cs[cs.length - 1];
       if (last) {
@@ -374,7 +398,8 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
               if (st) data.stats.set(c.time, st);
             }
             s.candles.update({ time: t, open: c.open, high: c.high, low: c.low, close: c.close }, true);
-            s.vol.update({ time: t, value: c.quoteVolume, color: volColor(c, data.stats.get(c.time)) }, true);
+            styleRef.current?.update(arr, i, true);
+            s.vol.update({ time: t, value: c.quoteVolume, color: volColor(c, data.stats.get(c.time), colorsRef.current) }, true);
             applyIndRef.current(false, true);
             setLegend((cur) => (cur && cur.c.time === c.time ? { c, stat: data.stats.get(c.time) } : cur));
             return;
@@ -394,7 +419,8 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
             if (st) data.stats.set(c.time, st);
           }
           s.candles.update({ time, open: c.open, high: c.high, low: c.low, close: c.close });
-          s.vol.update({ time, value: c.quoteVolume, color: volColor(c, data.stats.get(c.time)) });
+          styleRef.current?.update(arr, arr.length - 1);
+          s.vol.update({ time, value: c.quoteVolume, color: volColor(c, data.stats.get(c.time), colorsRef.current) });
           applyIndRef.current(false);
           lastLegend.current = { c, stat: data.stats.get(c.time) };
           setLegend((cur) => (!cur || cur.c.time === c.time || cur.c.time === last?.time ? lastLegend.current : cur));
@@ -678,6 +704,17 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
           ƒx Indicators{specs.length > 0 && <em>{specs.length}</em>}
         </button>
         <button
+          className={`m-chip m-style-btn ${styleOpen ? 'on' : ''}`}
+          aria-label="Chart type and colours"
+          onClick={() => {
+            tap();
+            setStyleOpen(true);
+          }}
+        >
+          <StyleGlyph />
+          Style
+        </button>
+        <button
           className="m-chip m-fit-btn"
           aria-label="Re-centre the chart on the latest price"
           onClick={() => {
@@ -731,7 +768,36 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
         />
       )}
       {indOpen && <IndicatorSheet active={specs} onAdd={addIndicator} onRemove={removeIndicator} onColor={setColor} onClose={() => setIndOpen(false)} />}
+      {styleOpen && <StyleSheet type={chartType} onClose={() => setStyleOpen(false)} />}
     </div>
+  );
+}
+
+/** The desktop chart's "Style" menu as a sheet: the kind of chart and the colours. The chart behind it changes as they are picked. */
+function StyleSheet({ type, onClose }: { type: ChartType; onClose: () => void }) {
+  useBack(true, onClose);
+  return (
+    <>
+      {/* (the chart stays in view above the sheet; a tap on it closes the sheet) */}
+      <div className="m-style-scrim" onClick={onClose} />
+      <div className="m-sheet m-style-sheet">
+        <div className="m-sheet-head">
+          <b className="m-sheet-title">Chart style</b>
+          <button className="m-sheet-close" onClick={onClose}>
+            Done
+          </button>
+        </div>
+        <div className="m-style-body">
+          <ChartStyleBody
+            type={type}
+            onType={(t) => {
+              tap();
+              setPhoneChartType(t);
+            }}
+          />
+        </div>
+      </div>
+    </>
   );
 }
 
