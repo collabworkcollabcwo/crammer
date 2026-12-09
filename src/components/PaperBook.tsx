@@ -1,9 +1,9 @@
-import { IconSettings, IconX } from '@tabler/icons-react';
+import { IconPlus, IconSettings, IconX } from '@tabler/icons-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { dirClass, fmtDateTime, fmtPct, fmtPrice, fmtTime } from '../lib/format';
 import { market, useTicker } from '../lib/market';
-import { cancelAllOrders, cancelOrder, closePosition, fmtMoney, fmtSize, HOW_LABEL, resetAccount, setFees, setTpSl, usePaper } from '../lib/paper';
-import { available, equity, leverageOf, liqPrice, MAKER_FEE, START_BALANCE, stats, TAKER_FEE, unrealised, usedMargin, type Fill, type Order, type Position } from '../lib/paperCore';
+import { addFunds, cancelAllOrders, cancelOrder, closePosition, fmtMoney, fmtSize, HOW_LABEL, resetAccount, setFees, setTpSl, usePaper } from '../lib/paper';
+import { available, equity, feeRate, initialMargin, leverageOf, liqPrice, rules, START_BALANCE, stats, TOP_UP, unrealised, usedMargin, type Fill, type Order, type Position } from '../lib/paperCore';
 import { useStore } from '../lib/store';
 import { plainName, type Coin } from '../lib/symbols';
 import { num, plainPrice } from './PaperTicket';
@@ -24,7 +24,7 @@ export function usePaperTotals() {
   }, [acc, prices]);
 }
 
-/** The account in numbers, with its settings (fees, start over). */
+/** The account in numbers, with "Get more money" and its settings (fees, start over). */
 export function PaperAccount() {
   const t = usePaperTotals();
   const [menu, setMenu] = useState(false);
@@ -34,7 +34,7 @@ export function PaperAccount() {
         <span>Equity</span>
         <b>{fmtMoney(t.equity)}</b>
       </div>
-      <div className="pt-stat" title={`Since the account started with ${fmtMoney(t.acc.start)}`}>
+      <div className="pt-stat" title={`Profit or loss on the ${fmtMoney(t.acc.start)} of pretend money put into the account`}>
         <span>Total P&amp;L</span>
         <b className={dirClass(t.total)}>
           {fmtMoney(t.total, true)} <i>{fmtPct(t.totalPct)}</i>
@@ -44,7 +44,7 @@ export function PaperAccount() {
         <span>Open P&amp;L</span>
         <b className={dirClass(t.open)}>{fmtMoney(t.open, true)}</b>
       </div>
-      <div className="pt-stat" title="The wallet: the start, plus every finished profit and loss, minus fees">
+      <div className="pt-stat" title="The wallet: the money put in, plus every finished profit and loss, minus fees">
         <span>Balance</span>
         <b>{fmtMoney(t.acc.balance)}</b>
       </div>
@@ -56,6 +56,9 @@ export function PaperAccount() {
         <span>In positions</span>
         <b>{fmtMoney(t.used)}</b>
       </div>
+      <button className="pt-more" onClick={addFunds} title={`Adds ${fmtMoney(TOP_UP)} of pretend money to your balance. Press again for another ${fmtMoney(TOP_UP)}.`}>
+        <IconPlus size={13} stroke={2.5} /> Get more money
+      </button>
       <button className={`pt-gear ${menu ? 'on' : ''}`} onClick={() => setMenu((v) => !v)} title="Paper account settings: fees, start over" aria-label="Paper account settings">
         <IconSettings size={15} stroke={1.75} />
       </button>
@@ -66,7 +69,6 @@ export function PaperAccount() {
 
 function AccountMenu({ onClose }: { onClose: () => void }) {
   const acc = usePaper((s) => s.acc);
-  const [start, setStart] = useState(String(acc.start));
   const [sure, setSure] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -82,33 +84,31 @@ function AccountMenu({ onClose }: { onClose: () => void }) {
       document.removeEventListener('keydown', key);
     };
   }, [onClose]);
-  const amount = num(start);
   return (
     <div className="pt-menu" ref={box}>
-      <label className="pt-check" title={`Like Binance futures: ${TAKER_FEE * 100}% of the value on market, stop, take-profit and stop-loss fills, ${MAKER_FEE * 100}% on limit fills`}>
+      <label
+        className="pt-check"
+        title="Each market's own exchange rates, on the value traded. Binance: 0.05% on market, stop, take-profit and stop-loss fills, 0.02% on limit fills. Bybit: 0.055% and 0.02%. Hyperliquid: 0.045% and 0.015%. Funding and what a liquidation costs are part of the position and always count."
+      >
         <input type="checkbox" checked={acc.fees} onChange={(e) => setFees(e.target.checked)} />
-        Charge exchange fees ({TAKER_FEE * 100}% / {MAKER_FEE * 100}%)
+        Charge exchange trading fees
       </label>
       <div className="pt-menu-sep" />
-      <div className="pt-menu-k">Start over with</div>
       <div className="pt-menu-row">
-        <div className="pt-input">
-          <input inputMode="decimal" value={start} onChange={(e) => (setStart(e.target.value), setSure(false))} aria-label="Starting balance" />
-          <i>USDT</i>
-        </div>
         <button
           className={`link-btn danger ${sure ? 'sure' : ''}`}
-          disabled={!(amount > 0)}
           onClick={() => {
             if (!sure) return setSure(true);
-            resetAccount(amount);
+            resetAccount();
             onClose();
           }}
         >
           {sure ? 'Yes, clear everything' : 'Reset account'}
         </button>
       </div>
-      <div className="pt-menu-note">{sure ? 'Positions, orders and history are removed. This cannot be undone.' : `Pretend money. A new account starts with ${fmtMoney(START_BALANCE)} unless you change it.`}</div>
+      <div className="pt-menu-note">
+        {sure ? 'Positions, orders and history are removed. This cannot be undone.' : `Starts the account over with ${fmtMoney(START_BALANCE)} of pretend money. For more without starting over, use Get more money.`}
+      </div>
     </div>
   );
 }
@@ -185,6 +185,7 @@ export function PaperBook({ onCoin }: { onCoin: (c: Coin) => void }) {
 }
 
 function PositionRow({ p, onCoin }: { p: Position; onCoin: (c: Coin) => void }) {
+  const acc = usePaper((s) => s.acc);
   const t = useTicker(p.coin);
   const px = t?.last;
   const pnl = px ? Math.max(unrealised(p, px), -p.margin) : undefined;
@@ -192,7 +193,9 @@ function PositionRow({ p, onCoin }: { p: Position; onCoin: (c: Coin) => void }) 
   const [edit, setEdit] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const name = plainName(p.coin);
-  const close = (share: number) => setErr(closePosition(p.coin, share));
+  const close = (share: number) => void closePosition(p.coin, share).then(setErr);
+  const venue = rules(p.coin).venue;
+  const funded = p.funding ?? 0;
   return (
     <>
       <div className="pt-row pt-pos">
@@ -204,7 +207,7 @@ function PositionRow({ p, onCoin }: { p: Position; onCoin: (c: Coin) => void }) 
             {p.side === 'long' ? 'Long' : 'Short'} {leverageOf(p).toFixed(leverageOf(p) < 10 ? 1 : 0).replace(/\.0$/, '')}x
           </i>
         </span>
-        <span className="r" data-k="Size" title={`Cost (margin): ${fmtMoney(p.margin)}`}>
+        <span className="r" data-k="Size" title={`Cost (margin): ${fmtMoney(p.margin)}${funded ? ` · funding ${funded > 0 ? 'paid' : 'received'} so far: ${fmtMoney(Math.abs(funded))}` : ''}`}>
           {fmtSize(p.size)}
           <small>{fmtMoney(p.size * (px ?? p.entry))}</small>
         </span>
@@ -212,12 +215,16 @@ function PositionRow({ p, onCoin }: { p: Position; onCoin: (c: Coin) => void }) 
           {fmtPrice(p.coin, p.entry)}
           <small>{fmtPrice(p.coin, px)}</small>
         </span>
-        <span className="r pt-liq" data-k="Liquidation" title="At this price the position is closed by force and its cost is lost">
+        <span className="r pt-liq" data-k="Liquidation" title={venue ? `When ${venue}'s mark price for ${name} gets here the position is closed by force (${venue}'s own margin table and formula)` : 'At this price the position is closed by force and its cost is lost'}>
           {liq > 0 ? fmtPrice(p.coin, liq) : 'none'}
         </span>
-        <span className={`r pt-pnl ${dirClass(pnl)}`} data-k="P&L">
+        <span
+          className={`r pt-pnl ${dirClass(pnl)}`}
+          data-k="P&L"
+          title={pnl == null || !px ? undefined : `At the price showing, in % of what was set aside (${fmtMoney(initialMargin(p))}). Closing now would also cost the fee, about ${fmtMoney(p.size * px * feeRate(acc, 'market', p.coin))}, and what the order book takes.`}
+        >
           {fmtMoney(pnl, true)}
-          <small>{pnl == null ? '' : fmtPct((pnl / p.margin) * 100)}</small>
+          <small>{pnl == null ? '' : fmtPct((pnl / initialMargin(p)) * 100)}</small>
         </span>
         <span className="r" data-k="TP / SL">
           <button className="pt-tpsl" onClick={() => setEdit((v) => !v)} title="Set, change or remove the take profit and the stop loss (or drag their lines on the chart)">
@@ -336,7 +343,7 @@ function OrderRow({ o, onCoin }: { o: Order; onCoin: (c: Coin) => void }) {
   );
 }
 
-const ACTION = (f: Fill) => (f.how === 'liq' ? 'Liquidated' : `${f.side === 'long' ? 'Buy' : 'Sell'}${f.how === 'market' ? '' : ` · ${HOW_LABEL[f.how]}`}`);
+const ACTION = (f: Fill) => (f.how === 'liq' ? 'Liquidated' : f.how === 'funding' ? 'Funding' : `${f.side === 'long' ? 'Buy' : 'Sell'}${f.how === 'market' ? '' : ` · ${HOW_LABEL[f.how]}`}`);
 
 function History({ fills, onCoin }: { fills: Fill[]; onCoin: (c: Coin) => void }) {
   const acc = usePaper((s) => s.acc);
@@ -364,6 +371,9 @@ function History({ fills, onCoin }: { fills: Fill[]; onCoin: (c: Coin) => void }
         <span>
           Fees <b>{fmtMoney(s.fees)}</b>
         </span>
+        <span title="Funding paid on open positions, all payments together (a plus: more was received than paid)">
+          Funding <b className={dirClass(-s.funding)}>{s.funding ? fmtMoney(-s.funding, true) : '—'}</b>
+        </span>
       </div>
       <div className="pt-row pt-fill pt-head">
         <span>Time</span>
@@ -378,7 +388,9 @@ function History({ fills, onCoin }: { fills: Fill[]; onCoin: (c: Coin) => void }
         .reverse()
         .slice(0, 200)
         .map((f) => {
-          const net = f.pnl == null ? undefined : f.pnl - f.fee;
+          const funding = f.how === 'funding';
+          // (a funding payment is its own line: what was paid is the loss, what was received the gain)
+          const net = funding ? -f.fee : f.pnl == null ? undefined : f.pnl - f.fee;
           return (
             <div key={f.id} className="pt-row pt-fill">
               <span className="muted" data-k="Time" title={new Date(f.ts).toLocaleString()}>
@@ -389,7 +401,7 @@ function History({ fills, onCoin }: { fills: Fill[]; onCoin: (c: Coin) => void }
                   {plainName(f.coin)}
                 </button>
               </span>
-              <span data-k="What" className={f.how === 'liq' ? 'down' : f.side === 'long' ? 'up' : 'down'}>
+              <span data-k="What" className={f.how === 'liq' ? 'down' : funding ? 'muted' : f.side === 'long' ? 'up' : 'down'}>
                 {ACTION(f)}
               </span>
               <span className="r" data-k="Price">
@@ -400,9 +412,9 @@ function History({ fills, onCoin }: { fills: Fill[]; onCoin: (c: Coin) => void }
                 <small>{fmtMoney(f.size * f.price)}</small>
               </span>
               <span className="r muted" data-k="Fee">
-                {f.fee ? fmtMoney(f.fee) : '—'}
+                {f.fee && !funding ? fmtMoney(f.fee) : '—'}
               </span>
-              <span className={`r pt-pnl ${dirClass(net)}`} data-k="P&L" title={net == null ? 'Opened or added to a position: nothing is final yet' : 'After this fill’s fee'}>
+              <span className={`r pt-pnl ${dirClass(net)}`} data-k="P&L" title={funding ? 'Funding on the open position, at the exchange’s rate for that time' : net == null ? 'Opened or added to a position: nothing is final yet' : f.how === 'liq' ? 'The loss and the exchange’s liquidation fee' : 'After this fill’s fee'}>
                 {net == null ? '—' : fmtMoney(net, true)}
               </span>
             </div>

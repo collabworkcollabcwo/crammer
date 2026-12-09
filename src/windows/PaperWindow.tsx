@@ -35,7 +35,7 @@ export function PaperWindow({ win, focused }: { win: Win; focused: boolean }) {
           <span className="pt-title-eq" title="What the paper account is worth right now">
             {fmtMoney(t.equity)}
           </span>
-          <span className={dirClass(t.total)} title={`Since it started with ${fmtMoney(t.acc.start)}`}>
+          <span className={dirClass(t.total)} title={`Profit or loss on the ${fmtMoney(t.acc.start)} of pretend money put in`}>
             {fmtPct(t.totalPct)}
           </span>
         </>

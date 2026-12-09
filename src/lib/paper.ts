@@ -9,16 +9,25 @@
  * Time away (the tab asleep, the laptop closed, the page not open) is caught up from candles: the
  * exchange's own 1-second candles for the first minutes, coarser ones for longer, so an order that
  * was reached while nobody was looking is filled, at its price and at the time it happened.
+ *
+ * What makes it behave like the exchange (the rules for each are in paperCore.ts):
+ *  - a market order is filled through the exchange's real order book of that moment (lib/paperFeeds.ts)
+ *  - liquidations go by the exchange's mark price, orders by the traded price
+ *  - funding is paid and received at the exchange's funding times, at the rates it published
  */
-import { fetchKlines } from './binance';
+import { fetchKlines, spotMode } from './binance';
 import { fmtPrice } from './format';
-import { market, watchLive } from './market';
+import { market, watchLive, type Funding } from './market';
 import * as core from './paperCore';
-import type { Account, Bar, OrderRequest, PaperEvent, Result } from './paperCore';
+import type { Account, Bar, OrderRequest, PaperEvent, Result, Side } from './paperCore';
+import { fetchBook, fundingSince, hasFunding, markBarsAfter } from './paperFeeds';
+import { rulesFor } from './paperRules';
 import { createStore, useStore } from './store';
 import { INTERVAL_MS, isPair, meta, type Coin, type Interval } from './symbols';
 
 export type { Account, Fill, Order, OrderRequest, PaperEvent, Position, Side } from './paperCore';
+
+core.setRules(rulesFor);
 
 const LS_KEY = 'term.paper.v1';
 const SEEN_KEY = 'term.paper.seen.v1';
@@ -35,8 +44,8 @@ interface PaperState {
   catching: Coin[];
 }
 
-/** where the engine last saw each market with something waiting in it: the price, and when */
-const seen = new Map<Coin, { px: number; at: number }>();
+/** where the engine last saw each market with something waiting in it: the price (and the mark price, where there is one), and when */
+const seen = new Map<Coin, { px: number; at: number; mark?: number }>();
 
 function load(): { acc: Account; leverage: number } {
   try {
@@ -51,8 +60,8 @@ function load(): { acc: Account; leverage: number } {
 function loadSeen() {
   seen.clear();
   try {
-    const raw = JSON.parse(localStorage.getItem(SEEN_KEY) ?? '{}') as Record<string, { px: number; at: number }>;
-    for (const [coin, s] of Object.entries(raw)) if (s && s.px > 0 && s.at > 0) seen.set(coin, { px: +s.px, at: +s.at });
+    const raw = JSON.parse(localStorage.getItem(SEEN_KEY) ?? '{}') as Record<string, { px: number; at: number; mark?: number }>;
+    for (const [coin, s] of Object.entries(raw)) if (s && s.px > 0 && s.at > 0) seen.set(coin, { px: +s.px, at: +s.at, mark: s.mark && +s.mark > 0 ? +s.mark : undefined });
   } catch {
     /* start from the prices of now */
   }
@@ -107,15 +116,18 @@ export function fmtSize(v: number | undefined | null): string {
   const d = a >= 1000 ? 1 : a >= 1 ? 3 : a >= 0.01 ? 4 : a >= 0.0001 ? 6 : 8;
   return v.toLocaleString('en-US', { maximumFractionDigits: d });
 }
-export const HOW_LABEL = { market: 'market', limit: 'limit', stop: 'stop', tp: 'take profit', sl: 'stop loss', liq: 'liquidation' } as const;
+export const HOW_LABEL = { market: 'market', limit: 'limit', stop: 'stop', tp: 'take profit', sl: 'stop loss', liq: 'liquidation', funding: 'funding' } as const;
 
 /** One event as a sentence. */
 export function describe(e: PaperEvent): string {
   if (e.kind === 'note') return `${e.coin}: ${e.text}`;
+  if (e.kind === 'funds') return `${fmtMoney(e.amount)} added. Balance ${fmtMoney(e.balance)}`;
   if (e.kind === 'cancelled') return `${e.order.coin} ${e.order.side === 'long' ? 'buy' : 'sell'} ${e.order.type} cancelled: ${e.why}`;
   const f = e.fill;
   const px = fmtPrice(f.coin, f.price);
-  if (f.how === 'liq') return `${f.coin} ${f.side === 'long' ? 'short' : 'long'} liquidated at ${px}: ${fmtMoney(f.pnl)}`;
+  if (f.how === 'funding') return `${f.coin} funding ${f.fee > 0 ? 'paid' : 'received'}: ${fmtMoney(-f.fee, true)}`;
+  // (what a liquidation takes: the loss and the exchange's liquidation fee)
+  if (f.how === 'liq') return `${f.coin} ${f.side === 'long' ? 'short' : 'long'} liquidated at ${px}: ${fmtMoney((f.pnl ?? 0) - f.fee)}`;
   const via = f.how === 'market' ? '' : ` (${HOW_LABEL[f.how]})`;
   if (f.pnl == null) return `${f.side === 'long' ? 'Bought' : 'Sold'} ${fmtSize(f.size)} ${f.coin} at ${px}${via}`;
   // closing a long is a sell, closing a short is a buy
@@ -183,6 +195,27 @@ function feedUp(coin: Coin): boolean {
   return true;
 }
 
+/** a mark price that has not been sent again for this long is not a price any more */
+const MARK_STALE_MS = 20_000;
+const markFresh = new Map<Coin, { f: Funding; at: number }>();
+
+/**
+ * The exchange's mark price of a market: what it liquidates by. None for a market that is no exchange's
+ * contract, while the terminal shows spot prices (the chart and the liquidation line would be two
+ * different markets), or when it stopped coming: then the traded price decides.
+ */
+export function markOf(coin: Coin): number | undefined {
+  const m = meta(coin);
+  if (!(m.src === 'bybit' || m.src === 'hyperliquid' || (m.src === 'binance' && !spotMode(m.binance)))) return undefined;
+  const f = market.get().funding[coin];
+  if (!f || !(f.mark > 0)) return undefined;
+  const now = Date.now();
+  let seenAt = markFresh.get(coin);
+  // (every time the exchange sends it, it comes as a new record)
+  if (!seenAt || seenAt.f !== f) markFresh.set(coin, (seenAt = { f, at: now }));
+  return now - seenAt.at < MARK_STALE_MS ? f.mark : undefined;
+}
+
 function tick() {
   const st = paper.get();
   const coins = core.activeCoins(st.acc);
@@ -199,11 +232,18 @@ function tick() {
       void catchUp(coin, s);
       continue;
     }
+    const mark = markOf(coin);
     // (a market seen for the first time starts from the price of now: only what that price is already through goes off)
-    const r = core.advance(acc, coin, s?.px ?? px, px, now);
+    const r = core.advance(acc, coin, s?.px ?? px, px, now, false, mark ? 'orders' : 'all');
     acc = r.acc;
     events.push(...r.events);
-    seen.set(coin, { px, at: now });
+    if (mark) {
+      // liquidations go by the mark price
+      const l = core.advance(acc, coin, s?.mark ?? mark, mark, now, false, 'liq');
+      acc = l.acc;
+      events.push(...l.events);
+    }
+    seen.set(coin, { px, at: now, mark: mark ?? s?.mark });
   }
   if (acc !== st.acc || events.length) commit({ acc, events });
   saveSeen();
@@ -255,18 +295,22 @@ async function barsAfter(coin: Coin, since: number): Promise<Bar[]> {
 
 const publishCatching = () => paper.set({ catching: [...catching] });
 
-async function catchUp(coin: Coin, from: { px: number; at: number }) {
+async function catchUp(coin: Coin, from: { px: number; at: number; mark?: number }) {
   if (catching.has(coin)) return;
   catching.add(coin);
   publishCatching();
   let bars: Bar[] | null = null;
+  // with them: the funding payments of the time away, and the mark price's own candles for liquidations
+  const extra = Promise.all([fundingSince(coin, from.at), markBarsAfter(coin, from.at)]);
   try {
     bars = await Promise.race([barsAfter(coin, from.at), new Promise<null>((r) => setTimeout(() => r(null), CATCH_UP_MS))]);
   } catch {
     /* no candles for this market, or the request failed */
   }
   if (bars) {
-    const r = core.replay(paper.get().acc, coin, from.px, bars);
+    const [funding, markBars] = await extra;
+    const r = core.replay(paper.get().acc, coin, from.px, bars, { funding: funding ?? undefined, mark: markBars?.length ? { from: from.mark, bars: markBars } : undefined });
+    // (the mark price carries on from where it is now)
     seen.set(coin, { px: r.price, at: Date.now() });
     commit(r);
   } else {
@@ -277,6 +321,51 @@ async function catchUp(coin: Coin, from: { px: number; at: number }) {
   publishCatching();
   saveSeen(true);
   tick();
+}
+
+/* ---------------- funding ---------------- */
+
+/** when each market's funding is looked at next, and the payment that look is waiting for */
+const fundingLook = new Map<Coin, { at: number; want?: number; tries: number }>();
+const fundingBusy = new Set<Coin>();
+
+/**
+ * Funding on open positions: what the exchange published for each funding time the position was open
+ * at, with its rate (and, on Binance, its mark price), a few seconds after the time. Asked once when
+ * the page opens (payments made while it was closed and not already caught up), then after every
+ * funding time.
+ */
+async function settleFunding() {
+  for (const pos of Object.values(paper.get().acc.positions)) {
+    const coin = pos.coin;
+    if (!hasFunding(coin) || fundingBusy.has(coin) || catching.has(coin)) continue;
+    const now = Date.now();
+    const s = seen.get(coin);
+    // (time away is about to be caught up, funding included: see catchUp)
+    if (s && now - s.at > GAP_MS) continue;
+    const look = fundingLook.get(coin);
+    if (look && now < look.at) continue;
+    fundingBusy.add(coin);
+    const list = await fundingSince(coin, Math.max(pos.fundedAt ?? 0, pos.openedAt) + 1);
+    fundingBusy.delete(coin);
+    const next = market.get().funding[coin]?.next;
+    if (!list) {
+      fundingLook.set(coin, { at: Date.now() + 60_000, want: look?.want, tries: look?.tries ?? 0 });
+      continue;
+    }
+    let acc = paper.get().acc;
+    const events: PaperEvent[] = [];
+    for (const f of list) {
+      const r = core.applyFunding(acc, coin, f.rate, f.price ?? markOf(coin) ?? priceOf(coin) ?? 0, f.time);
+      acc = r.acc;
+      events.push(...r.events);
+    }
+    if (acc !== paper.get().acc) commit({ acc, events });
+    // the payment this look was for is not published yet: look again shortly (for a few minutes)
+    const missing = look?.want != null && !list.some((f) => f.time >= look.want! - 60_000);
+    if (missing && look.tries < 12) fundingLook.set(coin, { at: Date.now() + 20_000, want: look.want, tries: look.tries + 1 });
+    else fundingLook.set(coin, next && next > Date.now() ? { at: next + 5000, want: next, tries: 0 } : { at: Date.now() + 60_000, tries: 0 });
+  }
 }
 
 let started = false;
@@ -294,6 +383,7 @@ export function startPaper() {
     paper.set({ acc: next.acc, leverage: next.leverage });
     rewatch(next.acc);
   });
+  setInterval(() => void settleFunding(), 15_000);
   const flush = () => saveSeen(true);
   window.addEventListener('pagehide', flush);
   document.addEventListener('visibilitychange', () => document.hidden && flush());
@@ -326,9 +416,44 @@ function act(coin: Coin, run: (acc: Account, last: number) => Result): string | 
   return r.error ?? null;
 }
 
-/** Place an order; returns why not, or null when it went through. */
-export const placeOrder = (req: OrderRequest) => act(req.coin, (acc, last) => core.place(acc, req, last, Date.now()));
-export const closePosition = (coin: Coin, share = 1) => act(coin, (acc, last) => core.closePosition(acc, coin, last, Date.now(), share));
+/**
+ * What a market order of this size gets right now from the exchange's own order book: a buy takes the
+ * offers, cheapest first, a sell the bids. Undefined when there is no book to ask (the price showing is
+ * used then), or when the book is not this market's (its middle is somewhere else than the price).
+ */
+async function bookFill(coin: Coin, side: Side, size: number): Promise<core.Take | undefined> {
+  const last = priceOf(coin);
+  if (!last || !(size > 0) || isPair(coin)) return undefined;
+  const book = await fetchBook(coin);
+  if (!book) return undefined;
+  const mid = (book.bids[0][0] + book.asks[0][0]) / 2;
+  if (Math.abs(mid / (priceOf(coin) ?? last) - 1) > 0.01) return undefined;
+  return core.bookTake(side === 'long' ? book.asks : book.bids, size, core.rules(coin).band);
+}
+/** the order was bigger than the order book within reach of the price: the exchange fills what is there and cancels the rest */
+const partly = (coin: Coin, take: core.Take, size: number) =>
+  `Only ${fmtSize(take.size)} of ${fmtSize(size)} ${coin} filled: the order book has no more within ${+(core.rules(coin).band * 100).toFixed(1)}% of the price, and the exchange cancels the rest of a market order there.`;
+
+/** Place an order; gives why not (or what was left undone), or null when it went through. */
+export async function placeOrder(req: OrderRequest): Promise<string | null> {
+  const last = priceOf(req.coin);
+  // an order that trades at once (a market order, or a limit the price already reaches) goes through the order book
+  const atOnce = req.type === 'market' || (req.type === 'limit' && last != null && req.price != null && (req.side === 'long' ? req.price >= last : req.price <= last));
+  const take = atOnce ? await bookFill(req.coin, req.side, req.size) : undefined;
+  const part = take != null && take.size < req.size * (1 - 1e-9);
+  const err = act(req.coin, (acc, now) => core.place(acc, part ? { ...req, size: take.size } : req, now, Date.now(), take?.price));
+  return err ?? (part ? partly(req.coin, take, req.size) : null);
+}
+export async function closePosition(coin: Coin, share = 1): Promise<string | null> {
+  const pos = paper.get().acc.positions[coin];
+  const size = pos ? core.shareSize(pos, share) : 0;
+  const take = pos ? await bookFill(coin, core.opposite(pos.side), size) : undefined;
+  if (pos && take && take.size < size * (1 - 1e-9)) {
+    const err = act(coin, (acc, now) => core.place(acc, { coin, side: core.opposite(pos.side), type: 'market', size: take.size, leverage: 1, reduceOnly: true }, now, Date.now(), take.price));
+    return err ?? partly(coin, take, size);
+  }
+  return act(coin, (acc, now) => core.closePosition(acc, coin, now, Date.now(), share, take?.price));
+}
 export const setTpSl = (coin: Coin, patch: { tp?: number | null; sl?: number | null }) => act(coin, (acc, last) => core.setTpSl(acc, coin, patch, last));
 export function moveOrder(id: string, price: number): string | null {
   const o = paper.get().acc.orders.find((x) => x.id === id);
@@ -351,8 +476,12 @@ export function setLeverage(n: number) {
 export function setFees(on: boolean) {
   commit({ acc: { ...paper.get().acc, fees: on }, events: [] });
 }
-/** Start over: a fresh account with this much in it (positions, orders and history are dropped). */
-export function resetAccount(start: number) {
+/** "Get more money": another 10,000 of pretend money in the wallet, as often as it is pressed. */
+export function addFunds() {
+  commit(core.addFunds(paper.get().acc));
+}
+/** Start over: a fresh account with 10,000 in it (positions, orders and history are dropped). */
+export function resetAccount(start: number = core.START_BALANCE) {
   const acc = { ...core.newAccount(start > 0 && isFinite(start) ? start : core.START_BALANCE), fees: paper.get().acc.fees };
   seen.clear();
   commit({ acc, events: [] });

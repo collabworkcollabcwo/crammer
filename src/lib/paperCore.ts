@@ -5,22 +5,83 @@
  * short, with leverage, isolated margin per position, and one position per market (selling while long
  * reduces it, closes it, or turns it into a short).
  *
+ * The numbers are the exchange's own (see Rules): a market that is a Binance, Bybit or Hyperliquid
+ * contract has that exchange's fees, its margin table (how much margin a position of a given size has
+ * to keep), its liquidation formula and what a liquidation costs there, and its funding payments.
+ *
  * Every function takes the account and returns a new one; nothing is changed in place.
  */
 
 export type Side = 'long' | 'short';
 export type OrderType = 'limit' | 'stop';
-/** how a fill came about */
-export type How = 'market' | 'limit' | 'stop' | 'tp' | 'sl' | 'liq';
+/** how a fill came about ('funding' is not a trade: a funding payment on an open position) */
+export type How = 'market' | 'limit' | 'stop' | 'tp' | 'sl' | 'liq' | 'funding';
 
 /** Binance USDⓈ-M futures' standard fees, charged on the value traded */
 export const TAKER_FEE = 0.0005;
 export const MAKER_FEE = 0.0002;
-/** a position is liquidated when what is left of its margin falls to this share of its value */
-export const MAINTENANCE = 0.005;
-export const MAX_LEVERAGE = 125;
+/** No exchange gives this much (Binance stops at 150x, Bybit at 200x): see Rules.tiers for what happens above theirs. */
+export const MAX_LEVERAGE = 1000;
 export const START_BALANCE = 10_000;
+/** what one press of "Get more money" adds */
+export const TOP_UP = 10_000;
 const HISTORY_MAX = 500;
+
+/** One step of an exchange's margin table: a position worth up to `cap` USDT. */
+export interface Tier {
+  cap: number;
+  /** maintenance margin rate: this share of the position's value has to stay in it… */
+  rate: number;
+  /** …minus this amount (it makes the steps meet: a position just over a step owes no jump in margin) */
+  cum: number;
+  /** the highest leverage the exchange gives a position of this size */
+  maxLev: number;
+}
+
+/** A market's rules: those of the exchange it is a contract of. */
+export interface Rules {
+  /** whose rules these are; '' when the market is no exchange's contract (an index worked out here, a spot coin) */
+  venue: string;
+  /**
+   * The margin table, smallest position first. Maintenance margin = value × rate − cum, at the mark price.
+   * A position is liquidated when what is left of its margin (margin + profit or loss) is no more than that.
+   *
+   * Leverage above the table's own highest (this account allows up to 1000x): the exchange has no rule
+   * for it, because it would refuse the order. Here the table's maintenance margin is scaled down by
+   * (the exchange's highest leverage for the size ÷ the leverage used), so a position starts as far from
+   * its liquidation, measured in its own margin, as it would at the exchange's highest leverage.
+   */
+  tiers: Tier[];
+  /** fee on the value traded: market, stop, take-profit and stop-loss fills */
+  taker: number;
+  /** …and limit fills */
+  maker: number;
+  /**
+   * What a liquidation costs on top of the loss. A number: that share of the position's value, taken from
+   * what is left of the margin, the rest of which comes back (Binance's liquidation clearance fee;
+   * Hyperliquid, where the position is sold on the order book, takes only the usual fee). 'all': nothing
+   * comes back (Bybit: what is left goes to its insurance fund).
+   */
+  liqFee: number | 'all';
+  /** the smallest step an order's size moves in, in coins (0: any size) */
+  step: number;
+  /**
+   * How far from the best price a market order may trade (0.03 = 3%). Exchanges stop a market order
+   * there and cancel what is left of it, so an order far bigger than the order book does not buy at any
+   * price. Binance's own number for each contract; 5% where the exchange does not publish one.
+   */
+  band: number;
+}
+
+/** A market that is no exchange's contract: half a percent of its value has to stay in a position, and a liquidation takes all of its margin. */
+export const DEFAULT_RULES: Rules = { venue: '', tiers: [{ cap: Infinity, rate: 0.005, cum: 0, maxLev: 100 }], taker: TAKER_FEE, maker: MAKER_FEE, liqFee: 'all', step: 0, band: 0.05 };
+
+let rulesOf: (coin: string) => Rules = () => DEFAULT_RULES;
+/** Where the rules of a market come from (lib/paperRules.ts gives the exchanges' own; the tests give theirs). */
+export const setRules = (fn: (coin: string) => Rules) => {
+  rulesOf = fn;
+};
+export const rules = (coin: string): Rules => rulesOf(coin) ?? DEFAULT_RULES;
 
 export interface Position {
   coin: string;
@@ -31,9 +92,15 @@ export interface Position {
   entry: number;
   /** USDT set aside for this position: the most it can lose */
   margin: number;
+  /** the leverage it was opened with (adding to it at another leverage gives the mix of the two) */
+  lev?: number;
   tp?: number;
   sl?: number;
   openedAt: number;
+  /** the time of the last funding payment made on it */
+  fundedAt?: number;
+  /** funding paid on it so far (below zero: received) */
+  funding?: number;
 }
 
 export interface Order {
@@ -59,32 +126,33 @@ export interface Fill {
   id: string;
   ts: number;
   coin: string;
-  /** long = bought, short = sold */
+  /** long = bought, short = sold (a funding payment: the side of the position it was made on) */
   side: Side;
   how: How;
   price: number;
   size: number;
+  /** the fee paid; a funding payment: the amount paid (below zero: received); a liquidation: what it cost on top of the loss */
   fee: number;
   /** profit or loss this fill made final, before its fee (absent when it only opened or added) */
   pnl?: number;
-  effect: 'open' | 'add' | 'reduce' | 'close';
+  effect: 'open' | 'add' | 'reduce' | 'close' | 'funding';
 }
 
 export interface Account {
-  /** what the account began with (or was last reset to) */
+  /** the pretend money put into the account: what it began with (or was last reset to), plus every top-up */
   start: number;
-  /** USDT in the wallet: the start, plus every finished profit and loss, minus fees */
+  /** USDT in the wallet: the money put in, plus every finished profit and loss, minus fees and funding */
   balance: number;
   positions: Record<string, Position>;
   orders: Order[];
   /** oldest first */
   fills: Fill[];
-  /** charge Binance's fees */
+  /** charge the exchanges' trading fees */
   fees: boolean;
   seq: number;
 }
 
-export type PaperEvent = { kind: 'fill'; fill: Fill } | { kind: 'cancelled'; order: Order; why: string } | { kind: 'note'; coin: string; text: string };
+export type PaperEvent = { kind: 'fill'; fill: Fill } | { kind: 'cancelled'; order: Order; why: string } | { kind: 'note'; coin: string; text: string } | { kind: 'funds'; amount: number; balance: number };
 
 export interface Result {
   acc: Account;
@@ -109,6 +177,16 @@ export interface OrderRequest {
 
 export const newAccount = (start = START_BALANCE): Account => ({ start, balance: start, positions: {}, orders: [], fills: [], fees: true, seq: 1 });
 
+/**
+ * "Get more money": more pretend money into the wallet. It is money put in, not profit, so the total
+ * profit and loss stays what it was. Positions and orders are not touched.
+ */
+export function addFunds(acc: Account, amount = TOP_UP): Result {
+  if (!ok(amount)) return { acc, events: [], error: 'That is not an amount.' };
+  const next = { ...acc, start: acc.start + amount, balance: acc.balance + amount };
+  return { acc: next, events: [{ kind: 'funds', amount, balance: next.balance }] };
+}
+
 export const dirOf = (s: Side) => (s === 'long' ? 1 : -1);
 export const opposite = (s: Side): Side => (s === 'long' ? 'short' : 'long');
 const ok = (n: unknown): n is number => typeof n === 'number' && isFinite(n) && n > 0;
@@ -120,13 +198,55 @@ export const usedMargin = (a: Account) => Object.values(a.positions).reduce((n, 
 export const available = (a: Account) => Math.max(0, a.balance - usedMargin(a));
 /** profit or loss of a position at this price, not yet final */
 export const unrealised = (p: Position, price: number) => (price - p.entry) * p.size * dirOf(p.side);
-export const leverageOf = (p: Position) => (p.entry * p.size) / p.margin;
-export const feeRate = (a: Account, how: How) => (a.fees ? (how === 'limit' ? MAKER_FEE : TAKER_FEE) : 0);
+type Sized = Pick<Position, 'size' | 'entry' | 'margin' | 'lev'>;
+export const leverageOf = (p: Sized) => (ok(p.lev) ? p.lev : (p.entry * p.size) / p.margin);
+/** what was set aside when the position was opened (funding can have taken from `margin` since): profit in % is counted on this, as exchanges do */
+export const initialMargin = (p: Sized) => (p.entry * p.size) / leverageOf(p);
+export const feeRate = (a: Account, how: How, coin: string) => (a.fees ? (how === 'limit' ? rules(coin).maker : rules(coin).taker) : 0);
 
-/** The price at which the position is closed by force and its margin is lost; 0 when that cannot happen (a long without leverage). */
-export function liqPrice(p: Pick<Position, 'side' | 'size' | 'entry' | 'margin'>): number {
-  const v = p.side === 'long' ? (p.entry * p.size - p.margin) / (p.size * (1 - MAINTENANCE)) : (p.entry * p.size + p.margin) / (p.size * (1 + MAINTENANCE));
-  return v > 0 && isFinite(v) ? v : 0;
+const tierAt = (tiers: Tier[], value: number) => tiers.find((t) => value <= t.cap) ?? tiers[tiers.length - 1];
+/** The highest leverage the exchange itself gives a position worth this much. */
+export const exchangeMaxLeverage = (coin: string, value: number) => tierAt(rules(coin).tiers, value).maxLev;
+/** how much of the table's maintenance margin applies to this position: all of it up to the exchange's highest leverage for its size (see Rules.tiers) */
+function scaleOf(R: Rules, p: Sized): number {
+  const max = tierAt(R.tiers, p.entry * p.size).maxLev;
+  const lev = leverageOf(p);
+  return lev > max ? max / lev : 1;
+}
+type Held = Sized & Pick<Position, 'coin' | 'side'>;
+
+/** The margin a position has to keep at this (mark) price: it is liquidated when margin + profit or loss is no more than this. */
+export function maintenance(p: Held, price: number): number {
+  const R = rules(p.coin);
+  const value = p.size * price;
+  const t = tierAt(R.tiers, value);
+  return Math.max(0, value * t.rate - t.cum) * scaleOf(R, p);
+}
+
+/**
+ * The (mark) price at which the position is closed by force; 0 when that cannot happen (a long without leverage).
+ *
+ * It is the price P where what is left of the margin equals the maintenance margin of the position's value there:
+ *   margin + side × (P − entry) × size = (P × size × rate − cum) × scale
+ * which is Binance's and Bybit's own formula for an isolated position, (margin + cum − side·size·entry) /
+ * (size·rate − side·size), with `rate` and `cum` from the step of the table the position's value AT THAT
+ * PRICE falls in (not the step it was opened in), as the exchanges say to work it out.
+ */
+export function liqPrice(p: Held): number {
+  const R = rules(p.coin);
+  const s = dirOf(p.side);
+  const k = scaleOf(R, p);
+  const value = p.entry * p.size;
+  const at = (t: Tier) => (s * value - p.margin - t.cum * k) / (p.size * (s - t.rate * k));
+  let from = 0;
+  for (const t of R.tiers) {
+    const P = at(t);
+    const v = P * p.size;
+    if (v > from * (1 - 1e-12) && v <= t.cap * (1 + 1e-12)) return P > 0 && isFinite(P) ? P : 0;
+    from = t.cap;
+  }
+  // (the left-over margin and the table always meet at exactly one price; a long that never meets it above zero cannot be liquidated)
+  return 0;
 }
 
 /** The account's worth right now: the wallet plus every open position's profit or loss. */
@@ -169,7 +289,7 @@ interface Exec {
 function execute(acc0: Account, r: Exec, price: number, how: How, ts: number): Result {
   let acc = acc0;
   const events: PaperEvent[] = [];
-  const rate = feeRate(acc, how);
+  const rate = feeRate(acc, how, r.coin);
   let left = r.size;
   const pos = acc.positions[r.coin];
   if (pos && pos.side !== r.side) {
@@ -202,8 +322,9 @@ function execute(acc0: Account, r: Exec, price: number, how: How, ts: number): R
     } else {
       const cur = acc.positions[r.coin];
       const next: Position = cur
-        ? { ...cur, size: cur.size + left, entry: (cur.entry * cur.size + price * left) / (cur.size + left), margin: cur.margin + margin, tp: r.tp ?? cur.tp, sl: r.sl ?? cur.sl }
-        : { coin: r.coin, side: r.side, size: left, entry: price, margin, tp: r.tp, sl: r.sl, openedAt: ts };
+        ? // (the leverage of the two together: their value over what was set aside for them)
+          { ...cur, size: cur.size + left, entry: (cur.entry * cur.size + price * left) / (cur.size + left), margin: cur.margin + margin, lev: (cur.entry * cur.size + value) / (initialMargin(cur) + margin), tp: r.tp ?? cur.tp, sl: r.sl ?? cur.sl }
+        : { coin: r.coin, side: r.side, size: left, entry: price, margin, lev: r.leverage, tp: r.tp, sl: r.sl, openedAt: ts };
       const rec = record({ ...acc, positions: { ...acc.positions, [r.coin]: next }, balance: acc.balance - fee }, { ts, coin: r.coin, side: r.side, how, price, size: left, fee, effect: cur ? 'add' : 'open' });
       acc = rec.acc;
       events.push({ kind: 'fill', fill: rec.fill });
@@ -223,15 +344,81 @@ function checkTpSl(side: Side, ref: number, tp: number | undefined, sl: number |
   return undefined;
 }
 
-/** Place an order. `last` is the market's price right now. */
-export function place(acc: Account, req: OrderRequest, last: number, ts: number): Result {
+/** A size the market takes: a whole number of its steps, rounded down. */
+export function toStep(size: number, step: number): number {
+  if (!(step > 0)) return size;
+  const decimals = Math.min(12, Math.max(0, Math.ceil(-Math.log10(step) - 1e-9)));
+  return +(Math.floor(size / step + 1e-9) * step).toFixed(decimals);
+}
+
+/** What a market order got from an order book: how much of it was filled, and at what average price. */
+export interface Take {
+  size: number;
+  price: number;
+}
+
+/**
+ * A market order of `size` coins against one side of an order book (`levels`: [price, amount], best
+ * first): it takes each level's amount in turn, and its price is the average of what it took.
+ *
+ * `band`: it trades no further than this from the best price (see Rules.band); what is left is not
+ * filled. Where the book shown ends before that, it is taken to carry on just as deep as it is shown.
+ */
+export function bookTake(levels: [number, number][], size: number, band = Infinity): Take | undefined {
+  if (!ok(size)) return undefined;
+  let left = size;
+  let cost = 0;
+  let first = 0;
+  let far = 0;
+  let shown = 0;
+  let stopped = false;
+  for (const [px, amount] of levels) {
+    if (!ok(px) || !ok(amount)) continue;
+    if (!first) first = px;
+    if (Math.abs(px / first - 1) > band * (1 + 1e-9)) {
+      stopped = true;
+      break;
+    }
+    far = px;
+    shown += amount;
+    const take = Math.min(left, amount);
+    cost += take * px;
+    left -= take;
+    if (left <= size * 1e-12) return { size, price: cost / size };
+  }
+  if (!first) return undefined;
+  // past the last level shown, up to the band: as much per step of price as there was up to here
+  if (!stopped && far !== first) {
+    const down = far < first;
+    const end = isFinite(band) ? first * (down ? 1 - band : 1 + band) : down ? 0 : Infinity;
+    const perPrice = shown / Math.abs(far - first);
+    const more = Math.min(left, perPrice * Math.abs(end - far));
+    if (more > 0) {
+      cost += more * (far + ((down ? -1 : 1) * (more / perPrice)) / 2);
+      left -= more;
+    }
+  }
+  const got = size - left;
+  return got > 0 ? { size: left <= size * 1e-12 ? size : got, price: cost / got } : undefined;
+}
+
+/**
+ * Place an order. `last` is the market's price right now. `fill`: what an order that trades at once gets
+ * per coin (from the exchange's order book, see bookTake); the price right now when not given.
+ */
+export function place(acc: Account, req0: OrderRequest, last: number, ts: number, fill?: number): Result {
   const fail = (error: string): Result => ({ acc, events: [], error });
   if (!ok(last)) return fail('There is no live price for this market yet.');
-  if (!ok(req.size)) return fail('Enter a size.');
-  if (!ok(req.leverage) || req.leverage < 1 || req.leverage > MAX_LEVERAGE) return fail(`Leverage goes from 1x to ${MAX_LEVERAGE}x.`);
-  const buy = req.side === 'long';
-  const pos = acc.positions[req.coin];
-  if (req.reduceOnly && pos?.side !== opposite(req.side)) return fail(pos ? `Reduce only: a ${buy ? 'buy' : 'sell'} cannot reduce a ${pos.side}.` : 'Reduce only needs an open position to reduce.');
+  if (!ok(req0.size)) return fail('Enter a size.');
+  if (!ok(req0.leverage) || req0.leverage < 1 || req0.leverage > MAX_LEVERAGE) return fail(`Leverage goes from 1x to ${MAX_LEVERAGE}x.`);
+  const buy = req0.side === 'long';
+  const pos = acc.positions[req0.coin];
+  if (req0.reduceOnly && pos?.side !== opposite(req0.side)) return fail(pos ? `Reduce only: a ${buy ? 'buy' : 'sell'} cannot reduce a ${pos.side}.` : 'Reduce only needs an open position to reduce.');
+  // the market's own steps of size (an order for exactly the whole opposite position closes all of it, whatever its size)
+  const step = rules(req0.coin).step;
+  const whole = pos && pos.side !== req0.side && Math.abs(req0.size - pos.size) <= pos.size * 1e-9;
+  const req = whole ? req0 : { ...req0, size: toStep(req0.size, step) };
+  if (!ok(req.size)) return fail(`The smallest order in this market is ${step} ${req0.coin}.`);
   const tp = req.reduceOnly ? undefined : req.tp;
   const sl = req.reduceOnly ? undefined : req.sl;
 
@@ -247,7 +434,7 @@ export function place(acc: Account, req: OrderRequest, last: number, ts: number)
       if (!req.reduceOnly) {
         // what it would open, beyond closing an opposite position
         const opens = pos && pos.side !== req.side ? Math.max(0, req.size - pos.size) : req.size;
-        const need = opens * req.price * (1 / req.leverage + feeRate(acc, req.type));
+        const need = opens * req.price * (1 / req.leverage + feeRate(acc, req.type, req.coin));
         if (need > available(acc) * (1 + 1e-9)) return fail(`Not enough balance: this needs ${money(need)} USDT and ${money(available(acc))} is available.`);
       }
       const order: Order = { id: `o${acc.seq}`, coin: req.coin, side: req.side, type: req.type, price: req.price, size: req.size, leverage: req.leverage, tp, sl, reduceOnly: req.reduceOnly || undefined, createdAt: ts };
@@ -256,16 +443,46 @@ export function place(acc: Account, req: OrderRequest, last: number, ts: number)
   }
   const bad = checkTpSl(req.side, last, tp, sl, 'the price');
   if (bad) return fail(bad);
-  const r = execute(acc, { coin: req.coin, side: req.side, size: req.size, leverage: req.leverage, tp, sl, reduceOnly: req.reduceOnly }, last, 'market', ts);
+  // (a limit order that trades at once never gets worse than its own price)
+  let at = ok(fill) ? fill : last;
+  if (req.type === 'limit' && ok(req.price)) at = buy ? Math.min(at, req.price) : Math.max(at, req.price);
+  const r = execute(acc, { coin: req.coin, side: req.side, size: req.size, leverage: req.leverage, tp, sl, reduceOnly: req.reduceOnly }, at, 'market', ts);
   return r.events.length ? r : { ...r, acc };
 }
 
-/** Close a position (or this share of it) at the market price. */
-export function closePosition(acc: Account, coin: string, last: number, ts: number, share = 1): Result {
+/** How much of a position a share of it is, in the market's steps of size (never nothing, never more than all). */
+export function shareSize(pos: Position, share: number): number {
+  if (share >= 1) return pos.size;
+  const step = rules(pos.coin).step;
+  return Math.min(pos.size, Math.max(toStep(pos.size * Math.max(0, share), step), step));
+}
+
+/** Close a position (or this share of it) at the market price (`fill`: what the order book gives for it, see place). */
+export function closePosition(acc: Account, coin: string, last: number, ts: number, share = 1, fill?: number): Result {
   const pos = acc.positions[coin];
   if (!pos) return { acc, events: [], error: 'There is no open position in this market.' };
   if (!ok(last)) return { acc, events: [], error: 'There is no live price for this market yet.' };
-  return execute(acc, { coin, side: opposite(pos.side), size: pos.size * Math.min(1, Math.max(0, share)), leverage: 1, reduceOnly: true }, last, 'market', ts);
+  return execute(acc, { coin, side: opposite(pos.side), size: shareSize(pos, share), leverage: 1, reduceOnly: true }, ok(fill) ? fill : last, 'market', ts);
+}
+
+/**
+ * A funding payment on an open position: `rate` of its value at `price` (the mark price at the funding
+ * time). With a rate above zero longs pay and shorts receive; below zero the other way round.
+ *
+ * As on Binance and Bybit, what is paid comes out of the free balance first, and only what that cannot
+ * cover out of the position's own margin (which brings its liquidation closer); what is received goes
+ * to the balance. One payment is never made twice (`ts` at or before the last one made is ignored), and a
+ * position pays only for funding times it was open at.
+ */
+export function applyFunding(acc: Account, coin: string, rate: number, price: number, ts: number): Result {
+  const pos = acc.positions[coin];
+  if (!pos || !isFinite(rate) || !ok(price) || ts <= Math.max(pos.fundedAt ?? 0, pos.openedAt)) return { acc, events: [] };
+  const amount = pos.size * price * rate * dirOf(pos.side);
+  if (!amount) return { acc: { ...acc, positions: { ...acc.positions, [coin]: { ...pos, fundedAt: ts } } }, events: [] };
+  const short = Math.max(0, amount - available(acc));
+  const next: Position = { ...pos, margin: Math.max(0, pos.margin - short), fundedAt: ts, funding: (pos.funding ?? 0) + amount };
+  const rec = record({ ...acc, positions: { ...acc.positions, [coin]: next }, balance: Math.max(0, acc.balance - amount) }, { ts, coin, side: pos.side, how: 'funding', price, size: pos.size, fee: amount, effect: 'funding' });
+  return { acc: rec.acc, events: [{ kind: 'fill', fill: rec.fill }] };
 }
 
 /** Set, move or remove (null) a position's take profit and stop loss. */
@@ -310,16 +527,25 @@ interface Trigger {
 }
 const URGENCY = { liq: 0, sl: 1, tp: 2, order: 3 } as const;
 
-function triggersOf(acc: Account, coin: string): Trigger[] {
+/**
+ * Which of a market's waiting things a price can set off. Exchanges liquidate by the MARK price (a
+ * smoothed price that a single wild trade cannot move) and fill orders by the traded price, so a market
+ * with a mark price is moved along twice: its traded price with 'orders', its mark price with 'liq'.
+ */
+export type What = 'all' | 'orders' | 'liq';
+
+function triggersOf(acc: Account, coin: string, what: What = 'all'): Trigger[] {
   const out: Trigger[] = [];
   const p = acc.positions[coin];
   if (p) {
     const d = dirOf(p.side);
-    const liq = liqPrice(p);
+    const liq = what === 'orders' ? 0 : liqPrice(p);
     if (liq > 0) out.push({ level: liq, dir: -d as 1 | -1, kind: 'liq' });
+    if (what === 'liq') return out;
     if (p.sl != null) out.push({ level: p.sl, dir: -d as 1 | -1, kind: 'sl' });
     if (p.tp != null) out.push({ level: p.tp, dir: d as 1 | -1, kind: 'tp' });
   }
+  if (what === 'liq') return out;
   for (const o of acc.orders) {
     if (o.coin !== coin) continue;
     const d = dirOf(o.side);
@@ -350,9 +576,14 @@ function fire(acc: Account, coin: string, t: Trigger, price: number, ts: number)
   const pos = acc.positions[coin];
   if (!pos) return { acc, events: [] };
   if (t.kind === 'liq') {
+    // closed by force at this price: the loss, then what the exchange takes for liquidating (see Rules.liqFee)
+    const R = rules(coin);
+    const pnl = Math.max(unrealised(pos, price), -pos.margin);
+    const left = pos.margin + pnl;
+    const fee = R.liqFee === 'all' ? left : Math.min(left, pos.size * price * R.liqFee);
     const positions = { ...acc.positions };
     delete positions[coin];
-    const rec = record({ ...acc, positions, balance: Math.max(0, acc.balance - pos.margin) }, { ts, coin, side: opposite(pos.side), how: 'liq', price: t.level, size: pos.size, fee: 0, pnl: -pos.margin, effect: 'close' });
+    const rec = record({ ...acc, positions, balance: Math.max(0, acc.balance + pnl - fee) }, { ts, coin, side: opposite(pos.side), how: 'liq', price, size: pos.size, fee, pnl, effect: 'close' });
     const t2 = tidy(rec.acc);
     return { acc: t2.acc, events: [{ kind: 'fill', fill: rec.fill }, ...t2.events] };
   }
@@ -367,14 +598,16 @@ function fire(acc: Account, coin: string, t: Trigger, price: number, ts: number)
  *
  * `jump`: the price did not trade through the levels in between (a market that reopened somewhere else):
  * everything it passed happens at `to`.
+ *
+ * `what`: see What (the traded price of a market that has a mark price only moves its orders along).
  */
-export function advance(acc0: Account, coin: string, from: number, to: number, ts: number, jump = false): Result {
+export function advance(acc0: Account, coin: string, from: number, to: number, ts: number, jump = false, what: What = 'all'): Result {
   let acc = acc0;
   const events: PaperEvent[] = [];
   if (!ok(from) || !ok(to)) return { acc, events };
   let p = from;
   for (let guard = 0; guard < 500; guard++) {
-    const list = triggersOf(acc, coin);
+    const list = triggersOf(acc, coin, what);
     if (!list.length) break;
     // one whose level the price is already at or through goes off here and now
     let hit = list.filter((t) => (t.dir > 0 ? p >= t.level : p <= t.level)).sort((a, b) => URGENCY[a.kind] - URGENCY[b.kind])[0];
@@ -400,26 +633,64 @@ export interface Bar {
   close: number;
 }
 
+/** One funding payment of a market: the rate, when, and the mark price then if the exchange says. */
+export interface FundingEvent {
+  time: number;
+  rate: number;
+  price?: number;
+}
+
+export interface ReplayExtra {
+  /** the mark price over the same time (see What): liquidations go by it, `from` being the mark price last seen */
+  mark?: { from?: number; bars: Bar[] };
+  /** the funding payments of that time */
+  funding?: FundingEvent[];
+}
+
+/** the way through a candle: open → low → high → close when it closed up, open → high → low → close when it closed down */
+const pathOf = (c: Bar) => (c.close >= c.open ? [c.open, c.low, c.high, c.close] : [c.open, c.high, c.low, c.close]);
+
 /**
  * Catch up on candles the page was not there for. Inside a candle the price is taken to have gone
  * open → low → high → close when it closed up, and open → high → low → close when it closed down.
+ * Funding payments of that time are made when they were due, and with the mark price's own candles
+ * liquidations go by the mark price, as they do live.
  */
-export function replay(acc0: Account, coin: string, from: number, bars: Bar[]): Result & { price: number } {
+export function replay(acc0: Account, coin: string, from: number, bars: Bar[], extra: ReplayExtra = {}): Result & { price: number } {
   let acc = acc0;
   const events: PaperEvent[] = [];
   let p = from;
-  for (const c of bars) {
-    if (!hasTriggers(acc, coin)) break;
-    const path = c.close >= c.open ? [c.open, c.low, c.high, c.close] : [c.open, c.high, c.low, c.close];
-    for (let i = 0; i < path.length; i++) {
-      if (!ok(path[i])) continue;
+  const mbars = extra.mark?.bars.length ? extra.mark.bars : null;
+  let mi = 0;
+  let mp = extra.mark?.from;
+  const funding = [...(extra.funding ?? [])].sort((a, b) => a.time - b.time);
+  let fi = 0;
+  const take = (r: Result) => {
+    acc = r.acc;
+    events.push(...r.events);
+  };
+  const walk = (c: Bar, start: number | undefined, what: What): number => {
+    let at = start;
+    pathOf(c).forEach((px, i) => {
+      if (!ok(px)) return;
       // (from the last price known to this candle's open is a jump: nothing traded in between that we saw)
-      const r = advance(acc, coin, p, path[i], c.time, i === 0);
-      acc = r.acc;
-      events.push(...r.events);
-      p = path[i];
-    }
+      take(advance(acc, coin, at ?? px, px, c.time, i === 0, what));
+      at = px;
+    });
+    return at ?? (start as number);
+  };
+  const pay = (until: number) => {
+    for (; fi < funding.length && funding[fi].time <= until; fi++) take(applyFunding(acc, coin, funding[fi].rate, funding[fi].price ?? mp ?? p, funding[fi].time));
+  };
+  for (const c of bars) {
+    pay(c.time);
+    if (!hasTriggers(acc, coin)) break;
+    // the mark price up to this moment first: a liquidation there comes before what the traded price does next
+    for (; mbars && mi < mbars.length && mbars[mi].time <= c.time; mi++) mp = walk(mbars[mi], mp, 'liq');
+    p = walk(c, p, mbars ? 'orders' : 'all');
   }
+  for (; mbars && mi < mbars.length && hasTriggers(acc, coin); mi++) mp = walk(mbars[mi], mp, 'liq');
+  pay(Infinity);
   return { acc, events, price: p };
 }
 
@@ -429,16 +700,23 @@ export interface Stats {
   /** fills that closed or reduced a position */
   closed: number;
   wins: number;
-  /** profit and loss made final, after fees */
+  /** profit and loss made final, after fees and funding */
   realised: number;
   fees: number;
+  /** funding paid, all payments together (below zero: more was received than paid) */
+  funding: number;
   best: number;
   worst: number;
 }
 
 export function stats(acc: Account): Stats {
-  const s: Stats = { closed: 0, wins: 0, realised: 0, fees: 0, best: 0, worst: 0 };
+  const s: Stats = { closed: 0, wins: 0, realised: 0, fees: 0, funding: 0, best: 0, worst: 0 };
   for (const f of acc.fills) {
+    if (f.how === 'funding') {
+      s.funding += f.fee;
+      s.realised -= f.fee;
+      continue;
+    }
     s.fees += f.fee;
     s.realised -= f.fee;
     if (f.pnl == null) continue;
@@ -458,8 +736,21 @@ export function reviveAccount(raw: unknown): Account | null {
   if (!a || typeof a !== 'object' || !ok(a.start) || typeof a.balance !== 'number' || !isFinite(a.balance) || a.balance < 0) return null;
   const positions: Record<string, Position> = {};
   for (const p of Object.values(a.positions ?? {})) {
-    if (!p || typeof p.coin !== 'string' || (p.side !== 'long' && p.side !== 'short') || !ok(p.size) || !ok(p.entry) || !ok(p.margin)) continue;
-    positions[p.coin] = { coin: p.coin, side: p.side, size: p.size, entry: p.entry, margin: p.margin, tp: ok(p.tp) ? p.tp : undefined, sl: ok(p.sl) ? p.sl : undefined, openedAt: +p.openedAt || 0 };
+    if (!p || typeof p.coin !== 'string' || (p.side !== 'long' && p.side !== 'short') || !ok(p.size) || !ok(p.entry) || !(p.margin >= 0) || !isFinite(p.margin)) continue;
+    // (margin can be nothing: funding took it, and the next price liquidates the position)
+    positions[p.coin] = {
+      coin: p.coin,
+      side: p.side,
+      size: p.size,
+      entry: p.entry,
+      margin: p.margin,
+      lev: ok(p.lev) ? p.lev : undefined,
+      tp: ok(p.tp) ? p.tp : undefined,
+      sl: ok(p.sl) ? p.sl : undefined,
+      openedAt: +p.openedAt || 0,
+      fundedAt: ok(p.fundedAt) ? p.fundedAt : undefined,
+      funding: typeof p.funding === 'number' && isFinite(p.funding) ? p.funding : undefined,
+    };
   }
   const orders = (Array.isArray(a.orders) ? a.orders : []).filter(
     (o) => o && typeof o.id === 'string' && typeof o.coin === 'string' && (o.side === 'long' || o.side === 'short') && (o.type === 'limit' || o.type === 'stop') && ok(o.price) && ok(o.size) && ok(o.leverage),

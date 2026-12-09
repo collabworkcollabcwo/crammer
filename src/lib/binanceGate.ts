@@ -81,13 +81,17 @@ const hostOf = (url: string): Host | null => (url.includes('fapi.binance.com') ?
 function weightOf(url: string, host: Host): number {
   const u = new URL(url);
   const p = u.pathname;
-  if (p.endsWith('/klines') || p.endsWith('/continuousKlines')) {
+  if (p.endsWith('/klines') || p.endsWith('/continuousKlines') || p.endsWith('/markPriceKlines')) {
     const lim = +(u.searchParams.get('limit') ?? 500);
     return lim < 100 ? 1 : lim < 500 ? 2 : lim <= 1000 ? 5 : 10;
   }
   if (p.endsWith('/ticker/24hr')) return u.searchParams.has('symbol') ? (host === 'spot' ? 2 : 1) : host === 'spot' ? 80 : 40;
   if (p.endsWith('/exchangeInfo')) return host === 'spot' ? 20 : 1;
   if (p.endsWith('/aggTrades') || p.endsWith('/trades')) return 20;
+  if (p.endsWith('/depth')) {
+    const lim = +(u.searchParams.get('limit') ?? (host === 'spot' ? 100 : 500));
+    return host === 'spot' ? (lim <= 100 ? 5 : lim <= 500 ? 25 : lim <= 1000 ? 50 : 250) : lim <= 50 ? 2 : lim <= 100 ? 5 : lim <= 500 ? 10 : 20;
+  }
   return 1;
 }
 

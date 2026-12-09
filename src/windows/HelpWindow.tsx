@@ -87,8 +87,16 @@ export function HelpWindow({ win, focused }: { win: Win; focused: boolean }) {
           </li>
           <li>Orders are also filled while the terminal is closed: when you open it again, it goes through the candles made meanwhile and fills what the price reached, in order.</li>
           <li>
-            The account starts with $10,000 and charges Binance's fees (0.05% for market orders, 0.02% for limit orders). The gear in the Paper window turns fees off or starts the account over. Funding is
-            not charged.
+            Every account starts with $10,000. <b>Get more money</b> in the Paper window adds another $10,000 each time you press it. The gear turns trading fees off or starts the account over.
+          </li>
+          <li>
+            It follows the real exchange's rules for each market (Binance, Bybit or Hyperliquid): a market order is filled through the real order book, so a big one gets a slightly worse price;
+            fees are the exchange's own; funding is paid and received at the exchange's funding times and rates; and a position is liquidated where the exchange's own margin table and formula
+            put it, by its mark price, with its liquidation fee.
+          </li>
+          <li>
+            Leverage goes up to 1000x. Exchanges give less the bigger the position (Binance: at most 100x on a $500,000 Bitcoin position); above theirs the margin a position has to keep is
+            scaled down to fit. At 1000x a position is liquidated after a move of about 0.05%.
           </li>
         </ul>
 

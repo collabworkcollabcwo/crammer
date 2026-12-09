@@ -1361,6 +1361,12 @@
   width: 40px;
   height: 40px;
 }
+.m-trade .pt-more {
+  height: 36px;
+  margin-left: 0;
+  padding: 0 14px 0 11px;
+  font-size: 13px;
+}
 .m-trade .pt-empty,
 .m-trade .pt-stats {
   font-size: 13px;

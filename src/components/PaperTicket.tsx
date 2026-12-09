@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { dirClass, fmtPct, fmtPrice } from '../lib/format';
 import { useTicker } from '../lib/market';
-import { fmtMoney, fmtSize, placeOrder, priceOf, setLeverage, usePaper } from '../lib/paper';
-import { available, feeRate, liqPrice, MAX_LEVERAGE, maxValue, type Side } from '../lib/paperCore';
+import { fmtMoney, fmtSize, paper, placeOrder, priceOf, setLeverage, usePaper } from '../lib/paper';
+import { available, exchangeMaxLeverage, feeRate, liqPrice, MAX_LEVERAGE, maxValue, rules, toStep, type Side } from '../lib/paperCore';
 import { meta, pairParts, plainName, type Coin } from '../lib/symbols';
 
 /** "1,250.5" → 1250.5; NaN when it is not a number */
@@ -19,12 +19,15 @@ export function plainPrice(coin: Coin, v: number): string {
 }
 
 const TYPES = [
-  { id: 'market', label: 'Market', hint: 'Buy or sell right now, at the price showing' },
+  { id: 'market', label: 'Market', hint: 'Buy or sell right now, through the offers in the exchange’s order book: a big order gets a slightly worse price than the one showing, as it would for real' },
   { id: 'limit', label: 'Limit', hint: 'Wait for a better price: buy lower, or sell higher, than the price now' },
   { id: 'stop', label: 'Stop', hint: 'Wait for the price to break through: buy when it rises to your price, sell when it falls to it' },
 ] as const;
 type TicketType = (typeof TYPES)[number]['id'];
 const SHARES = [10, 25, 50, 75, 100];
+/** where the leverage slider stops (any whole number in between can be typed) */
+const LEVERS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30, 40, 50, 60, 75, 100, 125, 150, 200, 250, 300, 400, 500, 600, 750, MAX_LEVERAGE];
+const leverStop = (lev: number) => LEVERS.reduce((best, v, i) => (Math.abs(Math.log(v / lev)) < Math.abs(Math.log(LEVERS[best] / lev)) ? i : best), 0);
 
 /** The order form: market, limit or stop; size; leverage; take profit and stop loss; Buy / Sell. */
 export function PaperTicket({ coin, onPickCoin }: { coin: Coin; onPickCoin: (c: Coin) => void }) {
@@ -41,6 +44,8 @@ export function PaperTicket({ coin, onPickCoin }: { coin: Coin; onPickCoin: (c: 
   const [reduce, setReduce] = useState(false);
   const [levText, setLevText] = useState(String(lev));
   const [msg, setMsg] = useState<{ text: string; bad: boolean } | null>(null);
+  // an order on its way through the exchange's order book (a moment)
+  const [sending, setSending] = useState(false);
   useEffect(() => setLevText(String(lev)), [lev]);
   // another market has other prices: the ones typed for the last one go
   useEffect(() => {
@@ -80,9 +85,11 @@ export function PaperTicket({ coin, onPickCoin }: { coin: Coin; onPickCoin: (c: 
   const typed = num(price);
   const px = type === 'market' ? last : typed;
   const amt = num(amount);
-  const size = px && px > 0 && amt > 0 ? (unit === 'usd' ? amt / px : amt) : 0;
+  const R = rules(coin);
+  // (in the market's own steps of size, as the order will be)
+  const size = px && px > 0 && amt > 0 ? toStep(unit === 'usd' ? amt / px : amt, R.step) : 0;
   const value = size * (px ?? 0);
-  const rate = feeRate(acc, type);
+  const rate = feeRate(acc, type, coin);
   const free = available(acc);
   const cost = value / lev;
   const fee = value * rate;
@@ -102,7 +109,8 @@ export function PaperTicket({ coin, onPickCoin }: { coin: Coin; onPickCoin: (c: 
     setAmount(unit === 'usd' ? (Math.floor(v * 100) / 100).toFixed(2) : String(+(v / p).toPrecision(8)));
   };
 
-  const submit = (side: Side) => {
+  const submit = async (side: Side) => {
+    if (sending) return;
     const now = priceOf(coin);
     if (!now) return setMsg({ text: 'There is no live price for this market yet.', bad: true });
     if (!(amt > 0)) return setMsg({ text: 'Enter a size.', bad: true });
@@ -114,18 +122,29 @@ export function PaperTicket({ coin, onPickCoin }: { coin: Coin; onPickCoin: (c: 
     if (typeof slv === 'string') return setMsg({ text: slv, bad: true });
     // the size in coins at the price it will trade at (a market order: the price of this very moment)
     const at = type === 'market' ? now : typed;
-    const err = placeOrder({ coin, side, type, size: unit === 'usd' ? amt / at : amt, price: type === 'market' ? undefined : typed, leverage: lev, tp: tpv, sl: slv, reduceOnly: reduce || undefined });
+    const before = paper.get().acc.fills.length;
+    setSending(true);
+    const err = await placeOrder({ coin, side, type, size: unit === 'usd' ? amt / at : amt, price: type === 'market' ? undefined : typed, leverage: lev, tp: tpv, sl: slv, reduceOnly: reduce || undefined });
+    setSending(false);
     if (err) return setMsg({ text: err, bad: true });
-    setMsg({ text: type === 'market' ? `${side === 'long' ? 'Bought' : 'Sold'} at ${fmtPrice(coin, now)}` : `${side === 'long' ? 'Buy' : 'Sell'} ${type} placed at ${fmtPrice(coin, typed)}`, bad: false });
+    // what it really got: the average price through the order book
+    const fills = paper.get().acc.fills.slice(before).filter((f) => f.coin === coin && f.how === 'market');
+    const got = fills.length ? fills.reduce((n, f) => n + f.price * f.size, 0) / fills.reduce((n, f) => n + f.size, 0) : undefined;
+    setMsg({ text: got ? `${side === 'long' ? 'Bought' : 'Sold'} at ${fmtPrice(coin, got)}` : `${side === 'long' ? 'Buy' : 'Sell'} ${type} placed at ${fmtPrice(coin, typed)}`, bad: false });
     setTp('');
     setSl('');
   };
 
   const liqOf = (side: Side) => {
     if (!(size > 0) || !px) return '—';
-    const v = liqPrice({ side, size, entry: px, margin: cost });
+    const v = liqPrice({ coin, side, size, entry: px, margin: cost, lev });
     return v > 0 ? fmtPrice(coin, v) : 'none';
   };
+  // whose rules the liquidation price follows, and what happens above the exchange's own highest leverage
+  const exMax = exchangeMaxLeverage(coin, value);
+  const liqNote =
+    (R.venue ? `Where a new position of this size would be closed by force: ${R.venue}'s own margin table and formula for ${name}, by its mark price.` : 'Where a new position of this size would be closed by force.') +
+    (size > 0 && lev > exMax ? ` ${R.venue || 'A real exchange'} gives a position this big ${exMax}x at most; above that the margin it has to keep is scaled down to fit.` : '');
 
   return (
     <div className="pt-ticket">
@@ -200,7 +219,7 @@ export function PaperTicket({ coin, onPickCoin }: { coin: Coin; onPickCoin: (c: 
         <label className="pt-field pt-lev">
           <span>Leverage</span>
           <div className="pt-lev-row">
-            <input type="range" min={1} max={MAX_LEVERAGE} step={1} value={lev} onChange={(e) => setLeverage(+e.target.value)} aria-label="Leverage" />
+            <input type="range" min={0} max={LEVERS.length - 1} step={1} value={leverStop(lev)} onChange={(e) => setLeverage(LEVERS[+e.target.value])} aria-label="Leverage" aria-valuetext={`${lev}x`} />
             <div className="pt-input pt-lev-num">
               <input
                 inputMode="numeric"
@@ -255,7 +274,7 @@ export function PaperTicket({ coin, onPickCoin }: { coin: Coin; onPickCoin: (c: 
             {acc.fees && size > 0 && <i> · fee {fmtMoney(fee)}</i>}
           </dd>
         </div>
-        <div title="Where a new position of this size would be closed by force, losing its cost">
+        <div title={liqNote}>
           <dt>Liquidation</dt>
           <dd>
             {reduce ? '—' : (
@@ -272,10 +291,10 @@ export function PaperTicket({ coin, onPickCoin }: { coin: Coin; onPickCoin: (c: 
       </dl>
 
       <div className="pt-go">
-        <button className="pt-buy" disabled={catching} onClick={() => submit('long')}>
+        <button className="pt-buy" disabled={catching || sending} onClick={() => void submit('long')}>
           Buy / Long
         </button>
-        <button className="pt-sell" disabled={catching} onClick={() => submit('short')}>
+        <button className="pt-sell" disabled={catching || sending} onClick={() => void submit('short')}>
           Sell / Short
         </button>
       </div>

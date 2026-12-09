@@ -241,8 +241,7 @@ export function PaperLines({
                 <button
                   className="pl-x"
                   onClick={() => {
-                    const err = closePosition(coin);
-                    if (err) onError(err);
+                    void closePosition(coin).then((err) => err && onError(err));
                   }}
                   title={`Close the ${name} ${pos.side} at the price right now`}
                   aria-label="Close position"
