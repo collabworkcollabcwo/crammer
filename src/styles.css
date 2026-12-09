@@ -6252,8 +6252,9 @@ span.pin.on,
   border-radius: var(--r-xs);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
   color: var(--text);
-  font: 600 10.5px / calc(var(--pl-h, 20px) - 2px) monospace;
+  font: 600 10.5px monospace;
   font-family: var(--mono);
+  line-height: calc(var(--pl-h, 20px) - 2px);
   pointer-events: auto;
   user-select: none;
   white-space: nowrap;
