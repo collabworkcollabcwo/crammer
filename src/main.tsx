@@ -1,3 +1,5 @@
+// (first, before anything reads its saved settings: a preview copy of the site keeps its own)
+import './lib/storageNs';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './fonts.css';
