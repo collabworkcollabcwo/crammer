@@ -62,6 +62,7 @@ Start typing anywhere. You can write the coin, function and timeframe in any ord
 | `LIQ` | Live liquidations (Binance, Bybit, OKX). ★ on a row draws that one on the chart as a line; **ON CHART** draws them all (≥ $100K) |
 | `W` | Watchlist: only the coins you add (search button); price, 24h, market cap, funding, OI |
 | `HL` | Hyperliquid |
+| `PAPER` | Paper trading: buy and sell with pretend money on the live prices (also the Paper button, and Trade on a chart) |
 | `TILE` · `RESET` · `CLOSE` · `CLEAR` · `HELP` | Workspace |
 
 ## Volume benchmark
@@ -73,6 +74,21 @@ RVOL = bar volume ÷ average bar volume over the lookback (24h for intraday, 7d 
 - **THIN** (< 0.7×): the move lacks participation. Shown in grey.
 - **ABSORPTION**: high volume but the price barely moved.
 - **DIVERGENT**: high volume, but aggressive buyers or sellers are on the other side of the candle.
+
+## Paper trading
+
+An account of pretend money that trades on the terminal's live prices. Nothing leaves the browser.
+
+- **Where**: the Paper button in the top bar, Trade on a chart, or `PAPER`; on the phone, Trade under the chart. The order form trades the market on the current chart.
+- **Orders**: market, limit and stop; long and short; 1–125x leverage; optional take profit and stop loss; reduce-only. One position per market: buying more adds to a long (the entry becomes the average), selling against it reduces, closes or turns it around.
+- **On the chart**: the entry, take profit, stop loss, liquidation price and every waiting order are price lines with a tag. Drag a tag to move its line, ✕ removes it (on the position: closes it at market).
+- **Prices**: every fill is made at the terminal's one live price (see *One live price* below). A limit or stop fills at its own price on the first trade that reaches it; a market order at the price showing. When several levels are crossed in one move they go off in the order the price reached them.
+- **Margin**: isolated. A position sets aside value ÷ leverage; that is the most it can lose. It is liquidated when the loss reaches the margin less a 0.5% maintenance margin, and the liquidation price is shown before you trade.
+- **Fees**: Binance's regular ones, 0.05% taker (market orders, stops, take profit, stop loss) and 0.02% maker (limit orders); a switch in the account menu turns them off. Funding is not simulated.
+- **While the terminal is closed**: nothing runs, so on the next start the engine fetches the candles made since it last saw each market (seconds for the first minute, then 1m, 5m… as the gap grows) and plays them through in order, low before high in a rising candle and high before low in a falling one. A gap in the data fills at the first price seen after it, like a real stop in a price gap.
+- **Stored** in the browser (`term.paper.v1`); other tabs of the terminal show the same account.
+- **Code**: `src/lib/paperCore.ts` is the rules, with no browser in it; `src/lib/paper.ts` runs them on the live prices; `src/components/PaperTicket.tsx`, `PaperBook.tsx` and `PaperLines.tsx` are the form, the lists and the chart lines; `src/windows/PaperWindow.tsx` is the desktop window.
+- **Checks**: `node scripts/paper-test.ts` runs the rules through 102 checks (fees, liquidation, flips, reduce-only, candle replay, and a 20,000-step random run that must never lose or invent a cent).
 
 ## Data
 

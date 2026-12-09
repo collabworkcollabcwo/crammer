@@ -1,0 +1,360 @@
+/**
+ * Paper trading, live: the pretend account (kept in this browser) and the engine that fills orders, hits
+ * take profits and stop losses and liquidates positions as the prices move. The rules themselves are in
+ * paperCore.ts; this file gives them the terminal's prices.
+ *
+ * The price of a market is the one the whole terminal shows for it (the store's, see lib/livePrice.ts),
+ * so an order fills exactly when the chart's price line reaches its line.
+ *
+ * Time away (the tab asleep, the laptop closed, the page not open) is caught up from candles: the
+ * exchange's own 1-second candles for the first minutes, coarser ones for longer, so an order that
+ * was reached while nobody was looking is filled, at its price and at the time it happened.
+ */
+import { fetchKlines } from './binance';
+import { fmtPrice } from './format';
+import { market, watchLive } from './market';
+import * as core from './paperCore';
+import type { Account, Bar, OrderRequest, PaperEvent, Result } from './paperCore';
+import { createStore, useStore } from './store';
+import { INTERVAL_MS, isPair, meta, type Coin, type Interval } from './symbols';
+
+export type { Account, Fill, Order, OrderRequest, PaperEvent, Position, Side } from './paperCore';
+
+const LS_KEY = 'term.paper.v1';
+const SEEN_KEY = 'term.paper.seen.v1';
+/** no price for this long: the time in between is looked up from candles instead of guessed */
+const GAP_MS = 6000;
+/** a catch-up that takes longer than this is given up (the engine carries on from the last price it knew) */
+const CATCH_UP_MS = 12_000;
+
+interface PaperState {
+  acc: Account;
+  /** the leverage the order ticket is set to */
+  leverage: number;
+  /** markets whose time away is being looked up right now (no trading in them for that moment) */
+  catching: Coin[];
+}
+
+/** where the engine last saw each market with something waiting in it: the price, and when */
+const seen = new Map<Coin, { px: number; at: number }>();
+
+function load(): { acc: Account; leverage: number } {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LS_KEY) ?? 'null');
+    const acc = core.reviveAccount(raw?.acc);
+    if (acc) return { acc, leverage: Math.min(core.MAX_LEVERAGE, Math.max(1, Math.round(+raw.leverage) || 10)) };
+  } catch {
+    /* a fresh account */
+  }
+  return { acc: core.newAccount(), leverage: 10 };
+}
+function loadSeen() {
+  seen.clear();
+  try {
+    const raw = JSON.parse(localStorage.getItem(SEEN_KEY) ?? '{}') as Record<string, { px: number; at: number }>;
+    for (const [coin, s] of Object.entries(raw)) if (s && s.px > 0 && s.at > 0) seen.set(coin, { px: +s.px, at: +s.at });
+  } catch {
+    /* start from the prices of now */
+  }
+}
+
+export const paper = createStore<PaperState>({ ...load(), catching: [] });
+export const usePaper = <S,>(select: (s: PaperState) => S) => useStore(paper, select);
+
+function save() {
+  try {
+    const { acc, leverage } = paper.get();
+    localStorage.setItem(LS_KEY, JSON.stringify({ v: 1, acc, leverage }));
+  } catch {
+    /* storage full or blocked: the account lives on in this tab */
+  }
+}
+let seenSavedAt = 0;
+function saveSeen(force = false) {
+  const now = Date.now();
+  if (!force && now - seenSavedAt < 3000) return;
+  seenSavedAt = now;
+  try {
+    localStorage.setItem(SEEN_KEY, JSON.stringify(Object.fromEntries(seen)));
+  } catch {
+    /* see save() */
+  }
+}
+
+/* ---------------- what happened, for the screens ---------------- */
+
+const listeners = new Set<(e: PaperEvent) => void>();
+/** Fills and cancellations as they happen (for a short message on screen). */
+export function onPaperEvent(fn: (e: PaperEvent) => void): () => void {
+  listeners.add(fn);
+  return () => {
+    listeners.delete(fn);
+  };
+}
+
+/** $1,234.56 — with a + or − in front when `sign` */
+export function fmtMoney(v: number | undefined | null, sign = false): string {
+  if (v == null || !isFinite(v)) return '—';
+  const a = Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  // (a loss of less than half a cent is not a loss)
+  const neg = v < 0 && a !== '0.00';
+  return `${neg ? '−' : sign && v > 0 ? '+' : ''}$${a}`;
+}
+/** an amount of coins, with as many decimals as its size needs */
+export function fmtSize(v: number | undefined | null): string {
+  if (v == null || !isFinite(v)) return '—';
+  const a = Math.abs(v);
+  const d = a >= 1000 ? 1 : a >= 1 ? 3 : a >= 0.01 ? 4 : a >= 0.0001 ? 6 : 8;
+  return v.toLocaleString('en-US', { maximumFractionDigits: d });
+}
+export const HOW_LABEL = { market: 'market', limit: 'limit', stop: 'stop', tp: 'take profit', sl: 'stop loss', liq: 'liquidation' } as const;
+
+/** One event as a sentence. */
+export function describe(e: PaperEvent): string {
+  if (e.kind === 'note') return `${e.coin}: ${e.text}`;
+  if (e.kind === 'cancelled') return `${e.order.coin} ${e.order.side === 'long' ? 'buy' : 'sell'} ${e.order.type} cancelled: ${e.why}`;
+  const f = e.fill;
+  const px = fmtPrice(f.coin, f.price);
+  if (f.how === 'liq') return `${f.coin} ${f.side === 'long' ? 'short' : 'long'} liquidated at ${px}: ${fmtMoney(f.pnl)}`;
+  const via = f.how === 'market' ? '' : ` (${HOW_LABEL[f.how]})`;
+  if (f.pnl == null) return `${f.side === 'long' ? 'Bought' : 'Sold'} ${fmtSize(f.size)} ${f.coin} at ${px}${via}`;
+  // closing a long is a sell, closing a short is a buy
+  const was = f.side === 'long' ? 'short' : 'long';
+  return `${f.coin} ${was} ${f.effect === 'close' ? 'closed' : `reduced by ${fmtSize(f.size)}`} at ${px}${via}: ${fmtMoney(f.pnl - f.fee, true)}`;
+}
+
+/**
+ * The same as sentences for a message on screen: what happened in one moment comes as one message
+ * (a close and the order it cancels; everything that went off while the terminal was shut).
+ */
+export function onPaperMessage(fn: (text: string) => void): () => void {
+  let batch: string[] = [];
+  return onPaperEvent((e) => {
+    batch.push(describe(e));
+    if (batch.length > 1) return;
+    queueMicrotask(() => {
+      const more = batch.length - 3;
+      const text = batch.slice(0, 3).join(' · ') + (more > 0 ? ` · and ${more} more (see History)` : '');
+      batch = [];
+      fn(text);
+    });
+  });
+}
+
+/* ---------------- the engine ---------------- */
+
+const catching = new Set<Coin>();
+let stopWatch: (() => void) | null = null;
+let watchKey = '';
+
+/** The markets with something waiting follow every trade, also when no chart shows them. */
+function rewatch(acc: Account) {
+  const coins = core.activeCoins(acc).sort();
+  // (a market with nothing waiting in it any more is forgotten: the next order there starts from the price of then)
+  for (const c of [...seen.keys()]) if (!coins.includes(c)) seen.delete(c);
+  const key = coins.join(',');
+  if (key === watchKey) return;
+  watchKey = key;
+  stopWatch?.();
+  stopWatch = coins.length ? watchLive(coins) : null;
+}
+
+function commit(r: Pick<Result, 'acc' | 'events'>) {
+  if (r.acc !== paper.get().acc) {
+    paper.set({ acc: r.acc });
+    save();
+    rewatch(r.acc);
+  }
+  for (const e of r.events) listeners.forEach((l) => l(e));
+}
+
+/** The terminal's live price of a market. */
+export function priceOf(coin: Coin): number | undefined {
+  const t = market.get().tickers[coin];
+  return t && t.last > 0 ? t.last : undefined;
+}
+
+/** whether this market's price feed is connected right now (while it isn't, the engine waits rather than guesses) */
+function feedUp(coin: Coin): boolean {
+  const src = meta(coin).src;
+  const conn = market.get().conn;
+  if (src === 'binance' || src === 'spot') return conn.binance;
+  if (src === 'bybit') return conn.bybit;
+  return true;
+}
+
+function tick() {
+  const st = paper.get();
+  const coins = core.activeCoins(st.acc);
+  if (!coins.length) return;
+  const now = Date.now();
+  let acc = st.acc;
+  const events: PaperEvent[] = [];
+  for (const coin of coins) {
+    if (catching.has(coin) || !feedUp(coin)) continue;
+    const px = priceOf(coin);
+    if (!px) continue;
+    const s = seen.get(coin);
+    if (s && now - s.at > GAP_MS) {
+      void catchUp(coin, s);
+      continue;
+    }
+    // (a market seen for the first time starts from the price of now: only what that price is already through goes off)
+    const r = core.advance(acc, coin, s?.px ?? px, px, now);
+    acc = r.acc;
+    events.push(...r.events);
+    seen.set(coin, { px, at: now });
+  }
+  if (acc !== st.acc || events.length) commit({ acc, events });
+  saveSeen();
+}
+
+const LADDER: Interval[] = ['1s', '1m', '5m', '15m', '1h', '4h', '1d'];
+
+/**
+ * The candles from `since` to now, oldest first, none of them starting before `since`. The finest candles
+ * that fit: seconds when it was minutes ago; for longer, seconds up to the next full minute, minutes up
+ * to the next five, and so on, so the first moments are still looked at closely.
+ */
+async function barsAfter(coin: Coin, since: number): Promise<Bar[]> {
+  const m = meta(coin);
+  // (1-second candles exist on Binance; elsewhere the finest is a minute)
+  const levels = m.src === 'binance' || m.src === 'spot' ? LADDER : LADDER.slice(1);
+  const out: Bar[] = [];
+  let t = since;
+  for (let i = 0; i < levels.length; i++) {
+    const iv = levels[i];
+    const step = INTERVAL_MS[iv];
+    const now = Date.now();
+    const start = Math.ceil(t / step) * step;
+    if (start > now) break;
+    const count = Math.ceil((now - start) / step) + 1;
+    const coarsest = i === levels.length - 1;
+    if (count <= 990 || coarsest) {
+      const rows = await fetchKlines(m.binance, iv, Math.min(1000, count + 1));
+      // (seconds built from a market's trades only reach back so far: when they do not reach the start,
+      // half the time away would go unchecked, so the next size of candle is used instead)
+      if (!coarsest && (!rows.length || rows[0].time > start)) {
+        t = start;
+        continue;
+      }
+      out.push(...rows.filter((r) => r.time >= start));
+      break;
+    }
+    // too far back for this size of candle: only up to where the next size begins
+    const up = INTERVAL_MS[levels[i + 1]];
+    const until = Math.ceil(start / up) * up;
+    if (until > start) {
+      const rows = await fetchKlines(m.binance, iv, Math.round((until - start) / step) + 1, until - 1);
+      out.push(...rows.filter((r) => r.time >= start && r.time < until));
+    }
+    t = until;
+  }
+  return out.sort((a, b) => a.time - b.time);
+}
+
+const publishCatching = () => paper.set({ catching: [...catching] });
+
+async function catchUp(coin: Coin, from: { px: number; at: number }) {
+  if (catching.has(coin)) return;
+  catching.add(coin);
+  publishCatching();
+  let bars: Bar[] | null = null;
+  try {
+    bars = await Promise.race([barsAfter(coin, from.at), new Promise<null>((r) => setTimeout(() => r(null), CATCH_UP_MS))]);
+  } catch {
+    /* no candles for this market, or the request failed */
+  }
+  if (bars) {
+    const r = core.replay(paper.get().acc, coin, from.px, bars);
+    seen.set(coin, { px: r.price, at: Date.now() });
+    commit(r);
+  } else {
+    // carry on from the last price known: what the price of now is through goes off, at its own price
+    seen.set(coin, { px: from.px, at: Date.now() });
+  }
+  catching.delete(coin);
+  publishCatching();
+  saveSeen(true);
+  tick();
+}
+
+let started = false;
+/** Start the engine (once per page). */
+export function startPaper() {
+  if (started) return;
+  started = true;
+  loadSeen();
+  rewatch(paper.get().acc);
+  market.subscribe(tick);
+  // another tab of the terminal traded: this one shows the same account
+  window.addEventListener('storage', (e) => {
+    if (e.key !== LS_KEY) return;
+    const next = load();
+    paper.set({ acc: next.acc, leverage: next.leverage });
+    rewatch(next.acc);
+  });
+  const flush = () => saveSeen(true);
+  window.addEventListener('pagehide', flush);
+  document.addEventListener('visibilitychange', () => document.hidden && flush());
+}
+
+/* ---------------- what the screens can do ---------------- */
+
+const PAIR = 'A pair chart is one market priced in another. Pick one of the two to trade.';
+const busy = (coin: Coin) => (catching.has(coin) ? `Catching up on ${coin} prices from while you were away. Try again in a moment.` : null);
+
+/** Bring one market up to this very price before the user acts on it. */
+function settle(coin: Coin): number | undefined {
+  tick();
+  return priceOf(coin);
+}
+
+function act(coin: Coin, run: (acc: Account, last: number) => Result): string | null {
+  if (isPair(coin)) return PAIR;
+  const last = settle(coin);
+  const wait = busy(coin);
+  if (wait) return wait;
+  if (!last) return 'There is no live price for this market yet.';
+  const acc = paper.get().acc;
+  // a market with nothing in it yet: the engine follows it from this price, this moment on
+  if (!core.hasTriggers(acc, coin)) seen.set(coin, { px: last, at: Date.now() });
+  const r = run(acc, last);
+  commit(r);
+  rewatch(paper.get().acc);
+  saveSeen(true);
+  return r.error ?? null;
+}
+
+/** Place an order; returns why not, or null when it went through. */
+export const placeOrder = (req: OrderRequest) => act(req.coin, (acc, last) => core.place(acc, req, last, Date.now()));
+export const closePosition = (coin: Coin, share = 1) => act(coin, (acc, last) => core.closePosition(acc, coin, last, Date.now(), share));
+export const setTpSl = (coin: Coin, patch: { tp?: number | null; sl?: number | null }) => act(coin, (acc, last) => core.setTpSl(acc, coin, patch, last));
+export function moveOrder(id: string, price: number): string | null {
+  const o = paper.get().acc.orders.find((x) => x.id === id);
+  return o ? act(o.coin, (acc, last) => core.moveOrder(acc, id, price, last)) : 'That order is no longer there.';
+}
+export function cancelOrder(id: string) {
+  commit({ acc: core.cancelOrder(paper.get().acc, id).acc, events: [] });
+}
+export function cancelAllOrders() {
+  let acc = paper.get().acc;
+  for (const o of acc.orders) acc = core.cancelOrder(acc, o.id).acc;
+  commit({ acc, events: [] });
+}
+export function setLeverage(n: number) {
+  const leverage = Math.min(core.MAX_LEVERAGE, Math.max(1, Math.round(n) || 1));
+  if (leverage === paper.get().leverage) return;
+  paper.set({ leverage });
+  save();
+}
+export function setFees(on: boolean) {
+  commit({ acc: { ...paper.get().acc, fees: on }, events: [] });
+}
+/** Start over: a fresh account with this much in it (positions, orders and history are dropped). */
+export function resetAccount(start: number) {
+  const acc = { ...core.newAccount(start > 0 && isFinite(start) ? start : core.START_BALANCE), fees: paper.get().acc.fees };
+  seen.clear();
+  commit({ acc, events: [] });
+  saveSeen(true);
+}

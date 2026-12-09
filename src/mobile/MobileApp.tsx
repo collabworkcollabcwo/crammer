@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { fmtPct, fmtPrice } from '../lib/format';
 import { startMarket, useTicker } from '../lib/market';
+import { onPaperMessage, startPaper } from '../lib/paper';
 import { startSynthetic } from '../lib/synthetic';
 import type { Coin } from '../lib/symbols';
 import { Markets } from './Markets';
@@ -13,11 +14,15 @@ import { UpdateBanner } from '../components/UpdateBanner';
 import { pushBack } from './back';
 import { tap } from './shared';
 import { keepTextSizes } from './textZoom';
+import { MToast, mToast } from './toast';
 
 // before anything is shown: the Android app enlarges text by the phone's font-size setting
 keepTextSizes();
 startMarket();
 startSynthetic();
+// paper trading: orders are watched on every screen of the app, and say so when they fill
+startPaper();
+onPaperMessage(mToast);
 
 type Tab = 'markets' | 'chart' | 'map' | 'liqs' | 'board';
 
@@ -111,6 +116,7 @@ export default function MobileApp() {
           </button>
         ))}
       </nav>
+      <MToast />
     </div>
   );
 }

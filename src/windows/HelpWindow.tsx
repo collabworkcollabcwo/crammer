@@ -72,6 +72,26 @@ export function HelpWindow({ win, focused }: { win: Win; focused: boolean }) {
           <li>On US stocks, the button in the chart's bottom-right corner shows the session (premarket, open, after-hours) and draws the live extended-hours price.</li>
         </ul>
 
+        <h4>Paper trading</h4>
+        <ul>
+          <li>
+            Press <b>Paper</b> in the top bar (or <b>Trade</b> on a chart, or type <code>PAPER</code>) to buy and sell with pretend money on the live prices. Nothing is sent to an exchange.
+          </li>
+          <li>
+            The order form trades the market on your chart: at the price now (Market), at a better price (Limit), or when the price breaks through a level (Stop). Pick the size, the leverage, and a take
+            profit and stop loss if you want them.
+          </li>
+          <li>
+            Your position, its take profit, stop loss and liquidation price, and every waiting order are lines on the chart. Drag a tag up or down to move its line; ✕ on a tag removes it, and on the
+            position closes it.
+          </li>
+          <li>Orders are also filled while the terminal is closed: when you open it again, it goes through the candles made meanwhile and fills what the price reached, in order.</li>
+          <li>
+            The account starts with $10,000 and charges Binance's fees (0.05% for market orders, 0.02% for limit orders). The gear in the Paper window turns fees off or starts the account over. Funding is
+            not charged.
+          </li>
+        </ul>
+
         <h4>Lists and liquidations</h4>
         <ul>
           <li>The watchlist holds only the coins you add: use its Add coin button. Drag a row to reorder.</li>

@@ -9,13 +9,14 @@ import {
   IconLayoutGrid,
   IconRestore,
   IconStar,
+  IconWallet,
   IconWaveSine,
   IconX,
   type Icon,
 } from '@tabler/icons-react';
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { CommandBar } from './components/CommandBar';
-import { ContextMenu, openMenu, Toast } from './components/ContextMenu';
+import { ContextMenu, openMenu, toast, Toast } from './components/ContextMenu';
 import { UpdateBanner } from './components/UpdateBanner';
 import { getPriceSource, onPriceSource, setPriceSource } from './lib/binance';
 import { ensureChanges } from './lib/changes';
@@ -23,6 +24,7 @@ import { startSynthetic } from './lib/synthetic';
 import { dirClass, fmtPct, fmtPrice, fmtUsd } from './lib/format';
 import { useNow } from './lib/hooks';
 import { liqTotals, market, startMarket, useTicker } from './lib/market';
+import { onPaperMessage, startPaper } from './lib/paper';
 import { orderStore, useReorder } from './lib/reorder';
 import { useStore } from './lib/store';
 import { INTERVALS, type Coin, type Interval } from './lib/symbols';
@@ -36,12 +38,17 @@ import { HelpWindow } from './windows/HelpWindow';
 import { HyperliquidWindow } from './windows/HyperliquidWindow';
 import { LiquidationsWindow } from './windows/LiquidationsWindow';
 import { LiqMapWindow } from './windows/LiqMapWindow';
+import { PaperWindow } from './windows/PaperWindow';
 import { VolumeWindow } from './windows/VolumeWindow';
 import { WatchlistWindow } from './windows/WatchlistWindow';
 import { restoreWorkspace, setArea, showChart, workspace, type Win, type WinKind } from './windows/workspace';
 
 startMarket();
 startSynthetic();
+// paper trading: orders fill and positions close as the prices move, whether or not its window is open
+startPaper();
+// (a fill can come while you are looking at something else: it stays a little longer than other messages)
+onPaperMessage((text) => toast(text, undefined, 4500));
 // short-window history for every coin loads up front, so the heatmap's 5m / 15m / 1H / 4H are there the moment they're clicked
 ensureChanges();
 
@@ -53,17 +60,20 @@ const RENDER: Record<WinKind, (p: { win: Win; focused: boolean }) => ReactElemen
   vol: VolumeWindow,
   watch: WatchlistWindow,
   hl: HyperliquidWindow,
+  paper: PaperWindow,
   help: HelpWindow,
 };
 
 
-const LAUNCH: { label: string; cmd: string; title: string; icon: Icon; kind?: WinKind }[] = [
+const LAUNCH: { label: string; cmd: string; title: string; icon: Icon; kind?: WinKind; beside?: boolean }[] = [
   { label: 'Chart', cmd: 'BTC G', title: 'Chart', icon: IconChartCandle, kind: 'chart' },
   { label: 'Heatmap', cmd: 'LM', title: 'Liquidation heatmap: where leverage would get liquidated', icon: IconFlame, kind: 'liqmap' },
   { label: 'Volume', cmd: 'VOL', title: 'Volume benchmark: good vs bad volume', icon: IconChartBar, kind: 'vol' },
   { label: 'Liqs', cmd: 'LIQ', title: 'Live liquidations', icon: IconDroplet, kind: 'liq' },
   { label: 'Watch', cmd: 'W', title: 'Watchlist', icon: IconStar, kind: 'watch' },
   { label: 'Hyperliquid', cmd: 'HL', title: 'Hyperliquid markets', icon: IconWaveSine, kind: 'hl' },
+  // (beside: it opens next to the chart instead of filling the screen, because it is used with the chart in view)
+  { label: 'Paper', cmd: 'PAPER', title: 'Paper trading: buy and sell with pretend money on the live prices', icon: IconWallet, kind: 'paper', beside: true },
   // the three below act on the whole screen, so they are icons rather than more words in the row
   { label: 'Tile', cmd: 'TILE', title: 'Tile: arrange every window in a grid', icon: IconLayoutGrid },
   { label: 'Reset', cmd: 'RESET', title: 'Default layout (undo brings yours back)', icon: IconRestore },
@@ -72,7 +82,7 @@ const LAUNCH: { label: string; cmd: string; title: string; icon: Icon; kind?: Wi
 
 /** whether this button's window is the one filling the screen right now (the button shows as selected) */
 function isFull(b: (typeof LAUNCH)[number], wins: Win[], focused: string | null, mapOn: boolean) {
-  if (!b.kind || mapOn) return false;
+  if (!b.kind || b.beside || mapOn) return false;
   const cur = b.kind === 'chart' ? activeChart() : wins.find((w) => w.kind === b.kind);
   return !!cur && !!cur.max && !cur.min && focused === cur.id;
 }
@@ -97,7 +107,7 @@ function goHome() {
  */
 function openFull(b: (typeof LAUNCH)[number]) {
   closeFullMap(); // the window must not open hidden behind a full-screen map
-  if (!b.kind) return execute(b.cmd);
+  if (!b.kind || b.beside) return execute(b.cmd);
   const s = workspace.get();
   const cur = b.kind === 'chart' ? activeChart() : s.wins.find((w) => w.kind === b.kind);
   if (cur && cur.max && !cur.min && s.focused === cur.id) {
@@ -253,7 +263,7 @@ function Launch() {
             onPointerDown={onDown(cmd)}
             onClickCapture={swallowClick}
             onClick={() => openFull(b)}
-            title={b.kind ? `${b.title}\nClick to fill the screen, again to put it back. Drag to reorder.` : `${b.title}\nDrag to reorder.`}
+            title={b.kind && !b.beside ? `${b.title}\nClick to fill the screen, again to put it back. Drag to reorder.` : `${b.title}\nDrag to reorder.`}
           >
             <b.icon size={15} stroke={1.75} />
             <span>{b.label}</span>

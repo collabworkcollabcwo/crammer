@@ -10,7 +10,7 @@ import {
   type ISeriesApi,
   type UTCTimestamp,
 } from 'lightweight-charts';
-import { IconChartCandle, IconFocusCentered, IconMathFunction, IconPencil, IconSearch, IconX } from '@tabler/icons-react';
+import { IconChartCandle, IconFocusCentered, IconMathFunction, IconPencil, IconSearch, IconWallet, IconX } from '@tabler/icons-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { fetchKlines, fetchPairKlines, pairCross, ratioCandle, sourceLabel, streamKlines, streamTradeBars, uses1sTrades, type Candle, getPriceSource, onPriceSource } from '../lib/binance';
 import { fmtPct, fmtPrice, fmtTime, fmtUsd } from '../lib/format';
@@ -29,6 +29,7 @@ import { marketCap, useSupply } from '../lib/mcap';
 import { followPrice, offerCandle } from '../lib/livePrice';
 import { candleColor, chartStyle, chartTypeOf, PriceStyle, type ChartColors } from '../lib/chartStyle';
 import { ChartStyleMenu } from '../components/ChartStyleMenu';
+import { PaperLines } from '../components/PaperLines';
 import { coinsStore, INTERVAL_LABEL, INTERVAL_MS, isSpotInterval, MAIN_INTERVALS, meta as coinMeta, pairParts, useMyCoins, type Coin, type Interval, isBybitSymbol, pairScale, plainName, isPair } from '../lib/symbols';
 import { TimeframeMenu } from '../components/TimeframeMenu';
 import { CoinSearch } from '../components/CoinSearch';
@@ -38,7 +39,7 @@ import { alpha, BG, BORDER, DOWN, GRID, MONO, MUTED, toChartTime, UP } from '../
 import { computeIndicator, DEFAULT_INDICATORS, IND_DEFS, indLabel, knownSpecs, makeSpec, PALETTE, searchIndicators, type IndSpec, type IndType, saveDefaultIndicators, resetDefaultIndicators } from '../lib/indicators';
 import { LOOKBACK, VERDICT_INFO, verdictText, verdictTone, volumeStats, type VolStat } from '../lib/volume';
 import { WindowFrame } from './WindowFrame';
-import { setWinProps, workspace, type Win } from './workspace';
+import { openWindow, setWinProps, workspace, type Win } from './workspace';
 
 
 function volColor(c: Candle, s: VolStat | undefined, colors: ChartColors) {
@@ -133,6 +134,8 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
 
   const el = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
+  /** the chart, once it exists: what the paper-trading lines are drawn on */
+  const [made, setMade] = useState<{ chart: IChartApi; candles: ISeriesApi<'Candlestick'>; host: HTMLDivElement } | null>(null);
   const seriesRef = useRef<{
     candles: ISeriesApi<'Candlestick'>;
     vol: ISeriesApi<'Histogram'>;
@@ -271,6 +274,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
     });
     setDm(manager);
     chartRef.current = chart;
+    setMade({ chart, candles, host: el.current! });
 
     chart.subscribeCrosshairMove((param) => {
       const d = dataRef.current;
@@ -322,6 +326,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
     const onDown = (e: MouseEvent) => {
       drag = null;
       if (e.button !== 0 || manager.tool() || manager.hoveredId()) return;
+      if ((e.target as Element).closest?.('.pl-layer')) return; // a paper-trading tag is being dragged, not the chart
       const r = host.getBoundingClientRect();
       if (e.clientX > r.right - candles.priceScale().width()) return; // the price numbers keep their stretch
       if (e.clientY - r.top > (chart.panes()[0]?.getHeight() ?? r.height)) return; // indicator panes, time axis
@@ -375,6 +380,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
       clearTimeout(saveTimer);
       manager.destroy();
       setDm(null);
+      setMade(null);
       chart.remove();
       chartRef.current = null;
       seriesRef.current = null;
@@ -841,6 +847,9 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
         <button className={`ind-btn ${searchOpen ? 'on' : ''}`} onClick={() => setSearchOpen((v) => !v)} title="Add indicators — EMA, SMA, RSI, Bollinger, VWAP, MACD">
           <IconMathFunction size={13} stroke={2} /> Indicators
         </button>
+        <button className="trade-btn" onClick={() => openWindow('paper')} title="Paper trading: buy and sell this market with pretend money. Positions and orders are drawn on the chart.">
+          <IconWallet size={13} stroke={2} /> Trade
+        </button>
       </div>
     </>
   );
@@ -884,6 +893,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
           />
         )}
         {dm && <DrawStyleBar dm={dm} />}
+        {made && !isPair(coin) && <PaperLines chart={made.chart} series={made.candles} host={made.host} coin={coin} onError={toast} />}
         {lg && (
           <div className="chart-legend">
             <div className="lg-row">

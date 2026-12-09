@@ -25,6 +25,7 @@ export const FUNCTIONS: FnDef[] = [
   { code: 'LM', aliases: ['LIQMAP', 'LIQHEAT', 'LH', 'LHM'], kind: 'liqmap', desc: 'Liquidation heatmap — where leveraged positions would get liquidated (estimate)', example: 'BTC LM', coin: true },
   { code: 'W', aliases: ['WATCH', 'QM', 'WL'], kind: 'watch', desc: 'Watchlist — price, 24h, funding, open interest', example: 'W' },
   { code: 'HL', aliases: ['HYPE', 'HYPERLIQUID'], kind: 'hl', desc: 'Hyperliquid — live markets, funding and open interest', example: 'HL' },
+  { code: 'PAPER', aliases: ['PAPERTRADE', 'PAPERTRADING', 'DEMO'], kind: 'paper', desc: 'Paper trading — buy and sell with pretend money on the live prices', example: 'PAPER' },
   { code: 'HELP', aliases: ['?'], kind: 'help', desc: 'Command reference & shortcuts', example: 'HELP' },
   { code: 'TILE', aliases: ['GRID'], desc: 'Arrange all windows in a grid', example: 'TILE' },
   { code: 'RESET', aliases: ['DEFAULT', 'LAYOUT'], desc: 'Restore the default layout', example: 'RESET' },
@@ -147,6 +148,8 @@ function run(input: string): { ok: boolean; msg: string } {
   }
   // the other windows work per coin — for a pair, use its first coin
   const single = p.coin ? (pairParts(p.coin)?.[0] ?? p.coin) : undefined;
+  // paper trading follows the chart: "SOL PAPER" puts SOL on it
+  if (kind === 'paper' && single) showChart(single);
   openWindow(kind, { ...(single ? { coin: single } : {}), ...(fn.tab ? { tab: fn.tab } : {}) });
   return { ok: true, msg: fn.desc.split(' — ')[0] };
 }

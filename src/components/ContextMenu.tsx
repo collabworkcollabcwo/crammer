@@ -14,14 +14,14 @@ export interface MenuItem {
 }
 
 type ToastAction = { label: string; onClick: () => void };
-const ui = createStore<{ menu: { x: number; y: number; items: MenuItem[] } | null; toast: { text: string; n: number; action?: ToastAction } | null }>({ menu: null, toast: null });
+const ui = createStore<{ menu: { x: number; y: number; items: MenuItem[] } | null; toast: { text: string; n: number; action?: ToastAction; ms?: number } | null }>({ menu: null, toast: null });
 
 export const openMenu = (x: number, y: number, items: MenuItem[]) => ui.set({ menu: { x, y, items } });
 export const closeMenu = () => ui.get().menu && ui.set({ menu: null });
 
 let toastN = 0;
-/** A short confirmation at the bottom of the screen ("Copied…", "Undone"). */
-export const toast = (text: string, action?: ToastAction) => ui.set({ toast: { text, n: ++toastN, action } });
+/** A short message at the bottom of the screen ("Copied…", "Undone"). `ms`: how long it stays, when a moment is too short. */
+export const toast = (text: string, action?: ToastAction, ms?: number) => ui.set({ toast: { text, n: ++toastN, action, ms } });
 
 export function ContextMenu() {
   const menu = useStore(ui, (s) => s.menu);
@@ -84,7 +84,7 @@ export function Toast() {
   useEffect(() => {
     if (!t) return;
     // with a button (e.g. Undo after closing a window) it stays long enough to reach it
-    const timer = setTimeout(() => ui.get().toast?.n === t.n && ui.set({ toast: null }), t.action ? 8000 : 1800);
+    const timer = setTimeout(() => ui.get().toast?.n === t.n && ui.set({ toast: null }), t.ms ?? (t.action ? 8000 : 1800));
     return () => clearTimeout(timer);
   }, [t]);
   return t ? (

@@ -1,4 +1,4 @@
-import { IconChartCandle, IconFocusCentered, IconMathFunction, IconSearch, IconX } from '@tabler/icons-react';
+import { IconChartCandle, IconFocusCentered, IconMathFunction, IconSearch, IconWallet, IconX } from '@tabler/icons-react';
 import { CandlestickSeries, ColorType, createChart, CrosshairMode, HistogramSeries, LineSeries, LineStyle, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts';
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { fetchKlines, fetchPairKlines, pairCross, ratioCandle, sourceLabel, streamKlines, streamTradeBars, uses1sTrades, type Candle } from '../lib/binance';
@@ -8,7 +8,7 @@ import { market, setOiExtra, useTicker, watchLive } from '../lib/market';
 import { marketCap, useSupply } from '../lib/mcap';
 import { binanceWait, loadingText, loadProblem } from '../lib/binanceGate';
 import { useStore } from '../lib/store';
-import { INTERVAL_LABEL, INTERVAL_MS, INTERVALS, isSpotInterval, meta, pairParts, useMyCoins, type Coin, type Interval, isBybitSymbol, pairScale } from '../lib/symbols';
+import { INTERVAL_LABEL, INTERVAL_MS, INTERVALS, isPair, isSpotInterval, meta, pairParts, useMyCoins, type Coin, type Interval, isBybitSymbol, pairScale } from '../lib/symbols';
 import { alpha, BG, BORDER, DOWN, GRID, MONO, MUTED, toChartTime, UP } from '../lib/theme';
 import { LOOKBACK, VERDICT_INFO, verdictText, verdictTone, volumeStats, type VolStat } from '../lib/volume';
 import { followPrice, offerCandle } from '../lib/livePrice';
@@ -17,6 +17,11 @@ import { ChartStyleBody } from '../components/ChartStyleMenu';
 import { useBack } from './back';
 import { CopyCA } from '../components/CopyCA';
 import { Chips, CoinSheet, Pct, Star, tap } from './shared';
+import { PaperAccount, PaperBook } from '../components/PaperBook';
+import { PaperLines } from '../components/PaperLines';
+import { PaperTicket } from '../components/PaperTicket';
+import { usePaper } from '../lib/paper';
+import { mToast } from './toast';
 
 /*
  * The phone chart. It is the same chart as the desktop one (src/windows/ChartWindow.tsx):
@@ -81,6 +86,12 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
   const [indOpen, setIndOpen] = useState(false);
   /** the kind of chart (candles, Heikin Ashi, line…) and the colours: the "Style" sheet */
   const [styleOpen, setStyleOpen] = useState(false);
+  /** paper trading: the order form and the account, as a sheet */
+  const [tradeOpen, setTradeOpen] = useState(false);
+  /** whether anything is open in the paper account (a position, a waiting order): a dot on the Trade button */
+  const paperOpen = usePaper((p) => Object.keys(p.acc.positions).length + p.acc.orders.length > 0);
+  /** the chart once it exists: the paper-trading lines are drawn on it */
+  const [made, setMade] = useState<{ chart: IChartApi; candles: ISeriesApi<'Candlestick'>; host: HTMLElement } | null>(null);
   const stylePrefs = useStore(chartStyle, (st) => st);
   const chartType = stylePrefs.type;
   const colors = stylePrefs.colors;
@@ -142,6 +153,7 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
     seriesRef.current = { candles, vol };
     styleRef.current = new PriceStyle(chart, candles, tm);
     chartRef.current = chart;
+    setMade({ chart, candles, host: el.current! });
 
     chart.subscribeCrosshairMove((param) => {
       const d = dataRef.current;
@@ -189,7 +201,8 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
     const host = el.current!;
     let drag: { x: number; y: number; mode: 'wait' | 'vert' | 'horz'; range: { from: number; to: number } | null; perPx: number } | null = null;
     const onStart = (e: TouchEvent) => {
-      if (e.touches.length !== 1) {
+      // (a finger on a paper-trading tag drags that line, not the chart)
+      if (e.touches.length !== 1 || (e.target as Element | null)?.closest?.('.pl-layer')) {
         drag = null; // pinch: the library's
         return;
       }
@@ -239,6 +252,7 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
       host.removeEventListener('touchmove', onMove, { capture: true });
       host.removeEventListener('touchend', onEnd, { capture: true });
       host.removeEventListener('touchcancel', onEnd, { capture: true });
+      setMade(null);
       chart.remove();
       chartRef.current = null;
       seriesRef.current = null;
@@ -621,6 +635,7 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
       {/* RSI / MACD get their own pane under the price — make the chart taller so the candles keep their room */}
       <div className="m-chart" style={{ '--panes': specs.filter((x) => IND_DEFS[x.type].pane).length } as CSSProperties}>
         <div ref={el} className="m-chart-el" />
+        {made && !isPair(coin) && <PaperLines chart={made.chart} series={made.candles} host={made.host} coin={coin} onError={mToast} tagH={28} />}
         {lg && (
           <div className="chart-legend">
             <div className="lg-row">
@@ -715,6 +730,16 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
           <IconChartCandle size={16} stroke={2} /> Style
         </button>
         <button
+          className={`m-chip m-trade-btn ${tradeOpen ? 'on' : ''} ${paperOpen ? 'has' : ''}`}
+          aria-label="Paper trading: buy and sell with pretend money"
+          onClick={() => {
+            tap();
+            setTradeOpen(true);
+          }}
+        >
+          <IconWallet size={16} stroke={2} /> Trade
+        </button>
+        <button
           className="m-chip m-fit-btn"
           aria-label="Re-centre the chart on the latest price"
           onClick={() => {
@@ -769,6 +794,42 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
       )}
       {indOpen && <IndicatorSheet active={specs} onAdd={addIndicator} onRemove={removeIndicator} onColor={setColor} onClose={() => setIndOpen(false)} />}
       {styleOpen && <StyleSheet type={chartType} onClose={() => setStyleOpen(false)} />}
+      {tradeOpen && (
+        <TradeSheet
+          coin={coin}
+          onCoin={onCoin}
+          onShow={(c) => {
+            // a position or an order was tapped: its chart, with its lines on it
+            setTradeOpen(false);
+            onCoin(c);
+          }}
+          onClose={() => setTradeOpen(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+/** Paper trading on the phone: the account, the order form for the market on the chart, and what is open. */
+function TradeSheet({ coin, onCoin, onShow, onClose }: { coin: Coin; onCoin: (c: Coin) => void; onShow: (c: Coin) => void; onClose: () => void }) {
+  useBack(true, onClose);
+  return (
+    <div className="m-sheet m-trade">
+      <div className="m-sheet-head">
+        <b className="m-sheet-title">Paper trading</b>
+        <button className="m-sheet-close" onClick={onClose}>
+          Done
+        </button>
+      </div>
+      <div className="m-trade-body">
+        <div className="pt">
+          <PaperAccount />
+          <div className="pt-main">
+            <PaperTicket coin={coin} onPickCoin={onCoin} />
+            <PaperBook onCoin={onShow} />
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

@@ -2,7 +2,7 @@ import { createStore } from '../lib/store';
 import type { IndSpec } from '../lib/indicators';
 import type { Coin, Interval } from '../lib/symbols';
 
-export type WinKind = 'chart' | 'heatmap' | 'liq' | 'liqmap' | 'vol' | 'watch' | 'hl' | 'help';
+export type WinKind = 'chart' | 'heatmap' | 'liq' | 'liqmap' | 'vol' | 'watch' | 'hl' | 'paper' | 'help';
 
 export interface WinProps {
   coin?: Coin;
@@ -24,7 +24,7 @@ export interface WinProps {
   sessions?: boolean;
 }
 
-export const KIND_LABEL: Record<WinKind, string> = { chart: 'Chart', heatmap: 'Heatmap', vol: 'Volume benchmark', liq: 'Liquidations', liqmap: 'Liq heatmap', watch: 'Watchlist', hl: 'Hyperliquid', help: 'Help' };
+export const KIND_LABEL: Record<WinKind, string> = { chart: 'Chart', heatmap: 'Heatmap', vol: 'Volume benchmark', liq: 'Liquidations', liqmap: 'Liq heatmap', watch: 'Watchlist', hl: 'Hyperliquid', paper: 'Paper trading', help: 'Help' };
 export const KINDS = Object.keys(KIND_LABEL) as WinKind[];
 
 export interface Win {
@@ -130,6 +130,7 @@ const DEFAULT_SIZE: Record<WinKind, [number, number]> = {
   vol: [560, 420],
   watch: [680, 220],
   hl: [620, 380],
+  paper: [1100, 430],
   help: [620, 520],
 };
 
@@ -141,6 +142,7 @@ const MIN: Record<WinKind, [number, number]> = {
   vol: [420, 260],
   watch: [420, 150],
   hl: [420, 240],
+  paper: [340, 260],
   help: [380, 280],
 };
 export const minSize = (k: WinKind) => MIN[k];
@@ -251,6 +253,8 @@ export function openWindow(kind: WinKind, props: WinProps = {}, geom?: Partial<P
       return same.id;
     }
   }
+  // paper trading opens along the bottom, under the chart, where a trading panel belongs (it stays wherever it is moved to)
+  if (kind === 'paper' && !geom) geom = defaultGeom(kind);
   const [dw, dh] = DEFAULT_SIZE[kind];
   const w = Math.min(geom?.w ?? dw, area.w);
   const h = Math.min(geom?.h ?? dh, area.h);
@@ -347,6 +351,12 @@ function defaultGeom(kind: WinKind): { x: number; y: number; w: number; h: numbe
   if (kind === 'liq') return { x: lw + g * 2, y: watchH + g * 2, w: rw, h: topH - watchH - g };
   if (kind === 'heatmap') return { x: g, y: topH + g * 2, w: lw, h: botH };
   if (kind === 'vol') return { x: lw + g * 2, y: topH + g * 2, w: rw, h: botH };
+  if (kind === 'paper') {
+    // along the bottom of the screen, tall enough for the order form
+    // (on a wide screen the form lies in three columns and needs less height: more of the chart stays in view)
+    const h = Math.min(H - g * 2, Math.max(botH, W - g * 2 >= 1388 ? 334 : DEFAULT_SIZE.paper[1]));
+    return { x: g, y: H - h - g, w: W - g * 2, h };
+  }
   // not part of the default layout: default size, centred
   const w = Math.min(DEFAULT_SIZE[kind][0], W);
   const h = Math.min(DEFAULT_SIZE[kind][1], H);

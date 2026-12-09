@@ -1243,3 +1243,169 @@
 .m-quote-name > b {
   flex-shrink: 0.2;
 }
+
+/* ---------- paper trading ---------- */
+.m-toggles .m-trade-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 12px;
+  color: var(--text);
+}
+/* something is open in the paper account: a dot (not a number: the row has no room to grow) */
+.m-toggles .m-trade-btn {
+  position: relative;
+}
+.m-trade-btn.has::after {
+  content: '';
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+/* the order form, the account and what is open: the desktop window's own pieces, finger-sized */
+.m-sheet.m-trade {
+  background: var(--panel);
+}
+.m-trade-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+.m-trade .pt {
+  font-size: 13px;
+}
+.m-trade .pt-main {
+  padding-bottom: env(safe-area-inset-bottom);
+  -webkit-overflow-scrolling: touch;
+}
+.m-trade .pt-ticket {
+  padding: 12px 14px 16px;
+  gap: 12px;
+}
+.m-trade .pt-types button {
+  min-height: 38px;
+  font-size: 14px;
+}
+.m-trade .pt-field > span,
+.m-trade .pt-edit label > span {
+  font-size: 12px;
+}
+.m-trade .pt-input {
+  height: 44px;
+}
+/* (16px: a smaller text field makes iPhones zoom the page in when it is tapped) */
+.m-trade .pt-input input {
+  font-size: 16px;
+}
+.m-trade .pt-input button,
+.m-trade .pt-input > i {
+  padding: 0 12px;
+  font-size: 13px;
+}
+.m-trade .pt-shares button {
+  height: 36px;
+  font-size: 13px;
+}
+.m-trade .pt-lev-row input[type='range'] {
+  height: 32px;
+}
+.m-trade .pt-lev-num {
+  width: 84px;
+}
+.m-trade .pt-check {
+  min-height: 32px;
+  font-size: 13.5px;
+}
+.m-trade .pt-check input {
+  width: 20px;
+  height: 20px;
+}
+.m-trade .pt-sum {
+  font-size: 13px;
+}
+.m-trade .pt-go button {
+  height: 50px;
+  font-size: 15.5px;
+}
+.m-trade .pt-msg {
+  font-size: 13px;
+}
+.m-trade .pt-tabs > button:not(.link-btn) {
+  min-height: 44px;
+  font-size: 14px;
+}
+.m-trade .pt-row {
+  font-size: 13px;
+}
+.m-trade .pt-row small,
+.m-trade .pt-row > span[data-k]::before {
+  font-size: 11px;
+}
+.m-trade .pt-acts button,
+.m-trade .pt-tpsl,
+.m-trade .pt-edit .link-btn,
+.m-trade .pt-x,
+.m-trade .pt-menu-row .link-btn {
+  min-height: 40px;
+  font-size: 13px;
+}
+.m-trade .pt-acts button {
+  padding: 0 16px;
+}
+.m-trade .pt-gear {
+  width: 40px;
+  height: 40px;
+}
+.m-trade .pt-empty,
+.m-trade .pt-stats {
+  font-size: 13px;
+}
+
+/* a short message: an order filled, or why something was refused */
+.m-toast {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: calc(env(safe-area-inset-bottom) + 72px);
+  z-index: 80;
+  padding: 12px 14px;
+  background: var(--pop, #171b21);
+  border: 1px solid var(--line-3, #2f3742);
+  border-radius: 12px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+  color: var(--bright, #fff);
+  font-size: 13.5px;
+  line-height: 1.4;
+  text-align: center;
+  animation: m-up 0.2s ease-out;
+}
+/* four buttons in the row under the chart: a little tighter, so the last one stays on the screen */
+.m-toggles {
+  gap: 6px;
+  padding-left: 12px;
+  padding-right: 12px;
+}
+.m-toggles .m-ind-btn {
+  gap: 6px;
+  min-width: 0;
+  padding: 0 10px;
+}
+.m-toggles .m-style-btn,
+.m-toggles .m-trade-btn {
+  flex: none;
+  padding: 0 10px;
+}
+.m-toggles .m-fit-btn {
+  flex: none;
+  width: 42px;
+}
+@media (max-width: 372px) {
+  .m-ind-btn em {
+    display: none;
+  }
+}
