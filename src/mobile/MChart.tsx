@@ -1,7 +1,7 @@
-import { IconFocusCentered, IconMathFunction, IconSearch, IconX } from '@tabler/icons-react';
+import { IconChartCandle, IconFocusCentered, IconMathFunction, IconSearch, IconX } from '@tabler/icons-react';
 import { CandlestickSeries, ColorType, createChart, CrosshairMode, HistogramSeries, LineSeries, LineStyle, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts';
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { BINANCE_SPOT_WS, fetchKlines, fetchPairKlines, pairCross, ratioCandle, sourceLabel, streamKlines, streamTradeBars, uses1sTrades, wsKlineToCandle, type Candle } from '../lib/binance';
+import { fetchKlines, fetchPairKlines, pairCross, ratioCandle, sourceLabel, streamKlines, streamTradeBars, uses1sTrades, type Candle } from '../lib/binance';
 import { fmtPct, fmtPrice, fmtTime, fmtUsd } from '../lib/format';
 import { computeIndicator, DEFAULT_INDICATORS, IND_DEFS, indLabel, knownSpecs, makeSpec, searchIndicators, type IndSpec, type IndType } from '../lib/indicators';
 import { market, setOiExtra, useTicker, watchLive } from '../lib/market';
@@ -11,7 +11,9 @@ import { useStore } from '../lib/store';
 import { INTERVAL_LABEL, INTERVAL_MS, INTERVALS, isSpotInterval, meta, pairParts, useMyCoins, type Coin, type Interval, isBybitSymbol, pairScale } from '../lib/symbols';
 import { alpha, BG, BORDER, DOWN, GRID, MONO, MUTED, toChartTime, UP } from '../lib/theme';
 import { LOOKBACK, VERDICT_INFO, verdictText, verdictTone, volumeStats, type VolStat } from '../lib/volume';
-import { reconnectingWs } from '../lib/ws';
+import { followPrice, offerCandle } from '../lib/livePrice';
+import { candleColor, chartStyle, PriceStyle, setPhoneChartType, type ChartColors, type ChartType } from '../lib/chartStyle';
+import { ChartStyleBody } from '../components/ChartStyleMenu';
 import { useBack } from './back';
 import { CopyCA } from '../components/CopyCA';
 import { Chips, CoinSheet, Pct, Star, tap } from './shared';
@@ -45,8 +47,8 @@ function loadInterval(): Interval {
   return saved && INTERVALS.includes(saved) ? saved : '15m';
 }
 
-function volColor(c: Candle, s?: VolStat) {
-  const base = c.close >= c.open ? UP : DOWN;
+function volColor(c: Candle, s: VolStat | undefined, colors: ChartColors) {
+  const base = candleColor(c, colors);
   if (!s) return alpha(base, 0.45);
   if (s.rvol >= 1.3) return alpha(base, 0.95); // good / heavy volume
   if (s.rvol < 0.7) return alpha(base, 0.22); // thin volume
@@ -77,6 +79,13 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
   const [source, setSource] = useState('Binance Perp');
   const [searching, setSearching] = useState(false);
   const [indOpen, setIndOpen] = useState(false);
+  /** the kind of chart (candles, Heikin Ashi, line…) and the colours: the "Style" sheet */
+  const [styleOpen, setStyleOpen] = useState(false);
+  const stylePrefs = useStore(chartStyle, (st) => st);
+  const chartType = stylePrefs.type;
+  const colors = stylePrefs.colors;
+  const colorsRef = useRef(colors);
+  const styleRef = useRef<PriceStyle | null>(null);
 
   const t = useTicker(coin);
   const funding = useStore(market, (s) => s.funding[coin]);
@@ -98,7 +107,7 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
   const dataRef = useRef<{ candles: Candle[]; stats: Map<number, VolStat>; byTime: Map<number, Candle> }>({ candles: [], stats: new Map(), byTime: new Map() });
   /** live indicator series + their latest computed output */
   const indRef = useRef<{ spec: IndSpec; series: ISeriesApi<'Line' | 'Histogram'>[]; out: ReturnType<typeof computeIndicator> | null }[]>([]);
-  const applyIndRef = useRef<(full: boolean) => void>(() => {});
+  const applyIndRef = useRef<(full: boolean, prev?: boolean) => void>(() => {});
   const lastLegend = useRef<Legend | null>(null);
 
   useEffect(() => localStorage.setItem(LS_IV, interval), [interval]);
@@ -131,6 +140,7 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
     const vol = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
     chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
     seriesRef.current = { candles, vol };
+    styleRef.current = new PriceStyle(chart, candles, tm);
     chartRef.current = chart;
 
     chart.subscribeCrosshairMove((param) => {
@@ -144,7 +154,7 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
     });
 
     // indicators: (re)compute and push to their series
-    applyIndRef.current = (full: boolean) => {
+    applyIndRef.current = (full: boolean, prev = false) => {
       const cs = dataRef.current.candles;
       if (!cs.length) return;
       const times = cs.map((c) => tm(c.time));
@@ -163,7 +173,11 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
             return { time: times[i], value: v };
           };
           if (full) ser.setData(vals.map((_, i) => pt(i)));
-          else if (vals[last] != null) ser.update(pt(last));
+          else {
+            // (prev: the candle before the newest got its final numbers)
+            if (prev && last > 0 && vals[last - 1] != null) ser.update(pt(last - 1), true);
+            if (vals[last] != null) ser.update(pt(last));
+          }
         });
       }
     };
@@ -229,8 +243,21 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
       chartRef.current = null;
       seriesRef.current = null;
       indRef.current = [];
+      styleRef.current = null;
     };
   }, []);
+
+  /* ---- the kind of chart and its colours ---- */
+  useEffect(() => {
+    colorsRef.current = colors;
+    const s = seriesRef.current;
+    if (!s) return;
+    const data = dataRef.current;
+    styleRef.current?.set(chartType, colors, data.candles);
+    // (the volume bars are the candles' colours)
+    s.vol.setData(data.candles.map((c) => ({ time: tm(c.time), value: c.quoteVolume, color: volColor(c, data.stats.get(c.time), colors) })));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chartType, colors.up, colors.down, colors.line]);
 
   /* ---- build indicator series when the list changes ---- */
   useEffect(() => {
@@ -274,26 +301,40 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
     chart.applyOptions({ timeScale: { secondsVisible: isSpotInterval(interval) } });
     let cancelled = false;
     let stopWs: (() => void) | null = null;
+    let stopLive: (() => void) | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let loadingOlder = false;
     let exhausted = false;
     setLoading(true);
     setError(null);
 
-    const redrawAll = () => {
+    /** `keep`: the legend stays on the candle it is showing (the one under the finger) */
+    const redrawAll = (keep = false) => {
       const data = dataRef.current;
       const cs = data.candles;
       const stats = volumeStats(cs, interval);
       data.stats = new Map(stats.map((x) => [x.time, x]));
       data.byTime = new Map(cs.map((c) => [tm(c.time), c]));
       s.candles.setData(cs.map((c) => ({ time: tm(c.time), open: c.open, high: c.high, low: c.low, close: c.close })));
-      s.vol.setData(cs.map((c) => ({ time: tm(c.time), value: c.quoteVolume, color: volColor(c, data.stats.get(c.time)) })));
+      styleRef.current?.setData(cs);
+      s.vol.setData(cs.map((c) => ({ time: tm(c.time), value: c.quoteVolume, color: volColor(c, data.stats.get(c.time), colorsRef.current) })));
       applyIndRef.current(true);
       const last = cs[cs.length - 1];
       if (last) {
         lastLegend.current = { c: last, stat: data.stats.get(last.time) };
-        setLegend(lastLegend.current);
+        setLegend((cur) => {
+          const same = keep && cur ? data.byTime.get(tm(cur.c.time)) : undefined;
+          return same && same !== last ? { c: same, stat: data.stats.get(same.time) } : lastLegend.current;
+        });
       }
+    };
+    // candles put in the middle of the chart are drawn in one go (a run of them arrives together)
+    let redrawTimer: ReturnType<typeof setTimeout> | undefined;
+    const redrawSoon = () => {
+      redrawTimer ??= setTimeout(() => {
+        redrawTimer = undefined;
+        if (!cancelled) redrawAll(true);
+      }, 0);
     };
 
     // a pair (ETH/BTC) is charted as the ratio of the two USDT perps
@@ -334,6 +375,36 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
           const data = dataRef.current;
           const arr = data.candles;
           const last = arr[arr.length - 1];
+          if (last && c.time < last.time) {
+            // The exchange's last word on a candle that is no longer the newest: it takes those numbers.
+            // Mostly the one before the newest (the next was started by a trade that got here first).
+            // After the app was asleep, or right after loading, it can be further back, or a candle the
+            // chart has nothing for yet (the newest price was put on the chart ahead of them).
+            let i = arr.length - 2;
+            while (i >= 0 && arr[i].time > c.time) i--;
+            const old = i >= 0 && arr[i].time === c.time ? arr[i] : null;
+            c = { ...c, closed: true, merge: false, ...(old && c.merge ? { open: old.open, high: Math.max(old.high, c.high), low: Math.min(old.low, c.low) } : null) };
+            if (!old || i < arr.length - 2 || redrawTimer) {
+              if (old) arr[i] = c;
+              else arr.splice(i + 1, 0, c);
+              redrawSoon();
+              return;
+            }
+            arr[i] = c;
+            const t = tm(c.time);
+            data.byTime.set(t, c);
+            const lb = LOOKBACK[interval];
+            if (i >= lb) {
+              const st = volumeStats(arr.slice(i - lb, i + 1), interval)[0];
+              if (st) data.stats.set(c.time, st);
+            }
+            s.candles.update({ time: t, open: c.open, high: c.high, low: c.low, close: c.close }, true);
+            styleRef.current?.update(arr, i, true);
+            s.vol.update({ time: t, value: c.quoteVolume, color: volColor(c, data.stats.get(c.time), colorsRef.current) }, true);
+            applyIndRef.current(false, true);
+            setLegend((cur) => (cur && cur.c.time === c.time ? { c, stat: data.stats.get(c.time) } : cur));
+            return;
+          }
           if (c.merge && last && c.time === last.time) c = { ...c, open: last.open, high: Math.max(last.high, c.high), low: Math.min(last.low, c.low) };
           if (last && c.time === last.time) arr[arr.length - 1] = c;
           else if (!last || c.time > last.time) {
@@ -349,13 +420,22 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
             if (st) data.stats.set(c.time, st);
           }
           s.candles.update({ time, open: c.open, high: c.high, low: c.low, close: c.close });
-          s.vol.update({ time, value: c.quoteVolume, color: volColor(c, data.stats.get(c.time)) });
+          styleRef.current?.update(arr, arr.length - 1);
+          s.vol.update({ time, value: c.quoteVolume, color: volColor(c, data.stats.get(c.time), colorsRef.current) });
           applyIndRef.current(false);
           lastLegend.current = { c, stat: data.stats.get(c.time) };
           setLegend((cur) => (!cur || cur.c.time === c.time || cur.c.time === last?.time ? lastLegend.current : cur));
         };
 
-        const sym = m.binance.toLowerCase();
+        // away for so long that the candles made meanwhile can't be fetched in one go: load the chart afresh
+        const reload = () => {
+          if (!cancelled) setRetry((n) => n + 1);
+        };
+        // where the loaded history ends (noted now: the live price can start the next candle at once)
+        const loadedTo = cs[cs.length - 1]?.time;
+        // the newest candle and the price in the title are one number (lib/livePrice.ts)
+        const live = followPrice({ coin, interval, last: () => dataRef.current.candles[dataRef.current.candles.length - 1], show: applyCandle });
+        stopLive = live.stop;
         if (pair) {
           // two live candle streams → one ratio candle
           const cross = pairCross(symA, symB);
@@ -363,46 +443,57 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
           let a = lastA;
           let b = lastB;
           const join = () => {
-            if (!cancelled && a && b && a.time === b.time) applyCandle({ ...ratioCandle(a, b, scale), merge: true });
+            if (!cancelled && a && b && a.time === b.time) live.feed({ ...ratioCandle(a, b, scale), merge: true, at: Math.max(a.at ?? 0, b.at ?? 0) || undefined });
           };
-          const stopA = streamKlines(symA, interval, (c) => {
-            a = c;
-            join();
-          });
-          const stopB = streamKlines(symB, interval, (c) => {
-            b = c;
-            join();
-          });
+          const stopA = streamKlines(
+            symA,
+            interval,
+            (c) => {
+              offerCandle(pair[0], c, interval);
+              a = c;
+              join();
+            },
+            lastA?.time,
+            reload,
+          );
+          const stopB = streamKlines(
+            symB,
+            interval,
+            (c) => {
+              offerCandle(pair[1], c, interval);
+              b = c;
+              join();
+            },
+            lastB?.time,
+            reload,
+          );
           stopWs = () => {
             stopA();
             stopB();
           };
         } else if (isSpotInterval(interval) && uses1sTrades(m.binance)) {
-          // futures-only coin: build the seconds candles (1s, 15s) from the perp trade stream
-          setSource('Binance Perp · from trades');
+          // a perp without 1s candles of its own: the seconds candles (1s, 15s) are built from its trades
+          setSource(sourceLabel(m.binance, interval));
           stopWs = streamTradeBars(
             m.binance,
             INTERVAL_MS[interval],
-            () => dataRef.current.candles[dataRef.current.candles.length - 1],
+            // the candle a trade belongs to: the newest, or the one before
+            (time) => dataRef.current.candles.slice(-3).find((c) => c.time === time),
             (c) => {
-              if (!cancelled) applyCandle(c);
+              if (!cancelled) live.feed(c);
             },
           );
-        } else if (interval === '1s') {
-          setSource('Binance Spot');
-          stopWs = reconnectingWs({
-            url: `${BINANCE_SPOT_WS}?streams=${sym}@kline_${interval}`,
-            onMessage: (msg) => {
-              const k = msg.data?.k;
-              if (!k || cancelled) return;
-              applyCandle(wsKlineToCandle(k));
-            },
-          });
         } else {
           setSource(sourceLabel(m.binance, interval));
-          stopWs = streamKlines(m.binance, interval, (c) => {
-            if (!cancelled) applyCandle(c);
-          });
+          stopWs = streamKlines(
+            m.binance,
+            interval,
+            (c) => {
+              if (!cancelled) live.feed(c);
+            },
+            loadedTo,
+            reload,
+          );
         }
       })
       .catch((e) => {
@@ -452,7 +543,9 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
     return () => {
       cancelled = true;
       clearTimeout(retryTimer);
+      clearTimeout(redrawTimer);
       stopWs?.();
+      stopLive?.();
       // when the window closes the chart is already gone by now
       if (chartRef.current) chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
       dataRef.current = { candles: [], stats: new Map(), byTime: new Map() };
@@ -612,6 +705,16 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
           <IconMathFunction size={16} stroke={2} /> Indicators{specs.length > 0 && <em>{specs.length}</em>}
         </button>
         <button
+          className={`m-chip m-style-btn ${styleOpen ? 'on' : ''}`}
+          aria-label="Chart type and colours"
+          onClick={() => {
+            tap();
+            setStyleOpen(true);
+          }}
+        >
+          <IconChartCandle size={16} stroke={2} /> Style
+        </button>
+        <button
           className="m-chip m-fit-btn"
           aria-label="Re-centre the chart on the latest price"
           onClick={() => {
@@ -665,7 +768,36 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
         />
       )}
       {indOpen && <IndicatorSheet active={specs} onAdd={addIndicator} onRemove={removeIndicator} onColor={setColor} onClose={() => setIndOpen(false)} />}
+      {styleOpen && <StyleSheet type={chartType} onClose={() => setStyleOpen(false)} />}
     </div>
+  );
+}
+
+/** The desktop chart's "Style" menu as a sheet: the kind of chart and the colours. The chart behind it changes as they are picked. */
+function StyleSheet({ type, onClose }: { type: ChartType; onClose: () => void }) {
+  useBack(true, onClose);
+  return (
+    <>
+      {/* (the chart stays in view above the sheet; a tap on it closes the sheet) */}
+      <div className="m-style-scrim" onClick={onClose} />
+      <div className="m-sheet m-style-sheet">
+        <div className="m-sheet-head">
+          <b className="m-sheet-title">Chart style</b>
+          <button className="m-sheet-close" onClick={onClose}>
+            Done
+          </button>
+        </div>
+        <div className="m-style-body">
+          <ChartStyleBody
+            type={type}
+            onType={(t) => {
+              tap();
+              setPhoneChartType(t);
+            }}
+          />
+        </div>
+      </div>
+    </>
   );
 }
 

@@ -11,6 +11,7 @@ import { fetchKlines, registerSynthetic, type Candle } from './binance';
 import { market, type Ticker } from './market';
 import { mcapStore } from './mcap';
 import { coinsStore, INTERVAL_LABEL, INTERVAL_MS, meta, type Coin, type Interval } from './symbols';
+import { every } from './ws';
 
 const DAY = 86_400_000;
 const isDaily = (i: Interval) => i === '1d' || i === '1w';
@@ -192,24 +193,22 @@ function liveDxy(): number | null {
 function dxyStream(interval: Interval, onCandle: (c: Candle) => void): () => void {
   if (isDaily(interval)) {
     // daily / weekly: the forming candle follows the live value
-    const timer = setInterval(() => {
+    return every(1000, () => {
       const now = liveDxy();
       if (!now) return;
       const day = Math.floor(Date.now() / DAY) * DAY;
       const time = interval === '1w' ? weekStart(day) : day;
       onCandle({ time, open: now, high: now, low: now, close: now, volume: 0, quoteVolume: 0, takerBuyQuote: 0, trades: 0, closed: false, merge: true });
-    }, 1000);
-    return () => clearInterval(timer);
+    });
   }
   // intraday: the forming candle follows the live value (the index prices have no candle stream)
   const step = INTERVAL_MS[interval];
-  const timer = setInterval(() => {
+  return every(1000, () => {
     const now = liveDxy();
     if (!now) return;
     const time = Math.floor(Date.now() / step) * step;
     onCandle({ time, open: now, high: now, low: now, close: now, volume: 0, quoteVolume: 0, takerBuyQuote: 0, trades: 0, closed: false, merge: true });
-  }, 1000);
-  return () => clearInterval(timer);
+  });
 }
 
 /* ---------------- dominance: BTC, alts, USDT, USDC ---------------- */
@@ -359,15 +358,14 @@ async function domFetch(d: (typeof DOMS)[number], interval: Interval, limit: num
 function domStream(d: (typeof DOMS)[number], interval: Interval, onCandle: (c: Candle) => void): () => void {
   const step = INTERVAL_MS[interval];
   let cur: Candle | null = null;
-  const timer = setInterval(() => {
+  return every(1000, () => {
     const v = liveDominance(d);
     if (v == null) return;
     const time = interval === '1w' ? weekStart(Math.floor(Date.now() / DAY) * DAY) : Math.floor(Date.now() / step) * step;
     if (!cur || cur.time !== time) cur = { time, open: v, high: v, low: v, close: v, volume: 0, quoteVolume: 0, takerBuyQuote: 0, trades: 0, closed: false };
     cur = { ...cur, close: v, high: Math.max(cur.high, v), low: Math.min(cur.low, v) };
     onCandle({ ...cur, merge: true });
-  }, 1000);
-  return () => clearInterval(timer);
+  });
 }
 
 /* ---------------- prices in the ticker store ---------------- */
@@ -403,6 +401,7 @@ function tick(coin: Coin, last: number | null, open: number | null) {
       quoteVol24: 0,
       tick: prev ? (last > prev.last ? 1 : last < prev.last ? -1 : prev.tick) : 0,
       ts: Date.now(),
+      at: Date.now(),
     };
     return { tickers: { ...s.tickers, [coin]: t } };
   });
@@ -470,9 +469,9 @@ export function startSynthetic() {
   }, 2000);
   void refTimer;
 
-  setInterval(() => {
+  every(1000, () => {
     tick('DXY', liveDxy(), dxyOpen);
     // 24h change: the same market at its 24h-open prices
     for (const d of DOMS) tick(d.id, liveDominance(d), liveDominance(d, 'open24'));
-  }, 1000);
+  });
 }

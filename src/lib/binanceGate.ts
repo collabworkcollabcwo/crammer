@@ -81,7 +81,7 @@ const hostOf = (url: string): Host | null => (url.includes('fapi.binance.com') ?
 function weightOf(url: string, host: Host): number {
   const u = new URL(url);
   const p = u.pathname;
-  if (p.endsWith('/klines')) {
+  if (p.endsWith('/klines') || p.endsWith('/continuousKlines')) {
     const lim = +(u.searchParams.get('limit') ?? 500);
     return lim < 100 ? 1 : lim < 500 ? 2 : lim <= 1000 ? 5 : 10;
   }

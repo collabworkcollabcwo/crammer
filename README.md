@@ -8,6 +8,7 @@
 2. Android asks to allow installing from your browser: tap **Settings**, switch **Allow from this source** on, go back and tap **Install**.
 3. Add the widget: long-press an empty spot on the home screen → **Widgets** → **Crammer** → drag **Crammer prices** out, then pick up to 4 coins.
 4. When it asks to **keep prices live**, tap **Allow**, and allow notifications. That is what lets it update every second.
+5. **Updates**: when a new version is out the app says so. Tap **Download**, open the file and tap **Install**. It goes over the old app: nothing to uninstall, your settings and widgets stay.
 
 No install needed just to look: the phone app also runs in the browser at **https://collabworkcollabcwo.github.io/crammer/**
 
@@ -34,13 +35,16 @@ npm run dev
 
 ## Android app and widget (`android/`)
 
-A small native app (plain Java, no libraries, about 85 KB) that wraps the phone app and adds the widget.
+A small native app (plain Java, no libraries, under 100 KB) that wraps the phone app and adds the widget.
 
 - **Widget**: up to 4 coins, resizable in both directions. It switches between side-by-side, stacked and 2×2 layouts and scales its text to the size you give it. Long-press it to change coins.
 - **Live prices**: `PriceService` holds one WebSocket to Binance futures (`<coin>@kline_1m` for the last price, `<coin>@miniTicker` for the 24h change) and redraws the widgets once a second. It runs as a foreground service, which is why there is a small ongoing notification.
 - **Battery**: the stream closes while the screen is off and reconnects when it turns on.
 - **Honest status**: the widget's footer is a system timer of how long ago the last price arrived. Android keeps it counting even if it stops the app, so a stale price never looks live.
+- **Text size**: the app keeps its own text sizes (`setTextZoom(100)`), so the phone's Font size setting doesn't push the layout around.
+- **Updates**: when it is opened the app looks at the latest GitHub release and, if that is newer, shows an "Update available" box that opens the download in the browser; the user installs it. The app must not install anything itself: Google Play Protect blocks an app from outside the Play Store as harmful if it declares `REQUEST_INSTALL_PACKAGES` or `UPDATE_PACKAGES_WITHOUT_USER_ACTION` (version 1.2 did, and was withdrawn). Updates that install themselves would need the Play Store.
 - **Build**: `cd android && ./build.sh` builds and signs `Crammer.apk` with the Android SDK command-line tools (no Gradle). The signing key is created on first build and is not in the repo; updates must be signed with the same key.
+- **Release**: raise both `VERSION_CODE` and `VERSION_NAME` in `build.sh`, build, and publish a GitHub release tagged `v<VERSION_NAME>` with the file attached as exactly `Crammer.apk`. Phones show the update box from there. Check a new APK against Play Protect first (an emulator with a Google Play image).
 
 ## Commands
 
@@ -77,7 +81,10 @@ RVOL = bar volume ÷ average bar volume over the lookback (24h for intraday, 7d 
 - Contract addresses (the copy icon beside a coin's name): a list built into the app, `src/data/contracts.json`, made by `node scripts/contracts.mjs` (run it now and then so new listings are in it). A coin only gets an address when its ticker and its price both match the exchange; a coin missing from the list is looked up once on CoinGecko. See `src/lib/contracts.ts`.
 
 - Timeframes: every one Binance has (1s, 1m, 3m, 5m, 15m, 30m, 1H, 2H, 4H, 6H, 8H, 12H, 1D, 3D, 1W, 1M) plus 15s. The most used sit in a chart's title bar; the ▾ after them opens the full list.
-- 1s candles come from Binance spot (`api.binance.com`, `stream.binance.com`), because futures has no 1s interval. 15s is not a Binance timeframe: it is put together from those 1s candles (15 at a time, so four of them equal Binance's 1m candle exactly). A coin with no spot market gets its 1s and 15s candles from its perp trades instead (the last ~8000, more when the chart is scrolled back).
+- 1s candles are the perp's own: Binance serves them as "continuous contract" candles (`/fapi/v1/continuousKlines`, stream `<symbol>_perpetual@continuousKline_1s`; gold and the stock perps are `tradifi_perpetual`), so a seconds chart shows the same price as its title and the tab. Those candles are served a few seconds late over REST, so the newest seconds of a load are built from the trades and replaced by Binance's own rows a few seconds later. 15s is not a Binance timeframe: it is put together from the 1s candles (15 at a time, so four of them equal Binance's 1m candle exactly). In SPOT mode, and for coins that only trade on spot, the seconds come from Binance spot. A perp without 1s candles gets them from its trades (the last ~8000, more when the chart is scrolled back).
+- Chart type and colours (the Style button on a chart): candles, hollow candles, Heikin Ashi, bars, line, step line, area, baseline; colour presets and custom up / down / line colours, which the volume bars follow. The type is each chart window's own (the phone remembers its one chart's), the colours are the same on every chart; both are stored in the browser. The chart's own candlestick series always holds the real candles (drawings and price lines hang on it); other types are drawn by a second series under it, and the price label is always the real last price. See `src/lib/chartStyle.ts`.
+- One live price: a chart's newest candle and the price in its title, the browser tab and the lists are always the same number. The store's price (every trade) moves the newest candle at once and starts the next one; the exchange's candle feed has the last word on every finished candle. See `src/lib/livePrice.ts`.
+- Background tabs and sleep: in a hidden tab the page does its work at most twice a second (browsers freeze busy background tabs); every connection is pinged, and after a freeze or sleep all of them reconnect at once and the charts fetch the candles made meanwhile (a chart that was away for more than ~1000 candles loads afresh). See `src/lib/ws.ts`.
 - Binance USDⓈ-M perps: REST `fapi.binance.com`; websocket `wss://fstream.binance.com/market/stream`. The old `/stream` path connects but sends nothing.
 - Liquidations: Binance `!forceOrder@arr`, Bybit `allLiquidation.*`, OKX `liquidation-orders`. OKX REST backfills up to 24h on load. All of it is kept in localStorage as a rolling 24h window.
 - Hyperliquid: `api.hyperliquid.xyz/info` (read-only). All HL code lives in `src/lib/hyperliquid.ts`.

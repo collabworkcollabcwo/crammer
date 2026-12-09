@@ -7,8 +7,14 @@ const REST = 'https://fapi.binance.com';
 const SPOT_REST = 'https://api.binance.com';
 /** Binance moved USDⓈ-M market streams to /market — the old /stream path connects but stays silent. */
 export const BINANCE_WS = 'wss://fstream.binance.com/market/stream';
-/** Spot streams — only used for 1s candles, which futures don't offer. */
+/** Spot streams: SPOT mode, the currencies that only trade on spot, and the real cross of a pair. */
 export const BINANCE_SPOT_WS = 'wss://stream.binance.com:9443/stream';
+/**
+ * A question every Binance stream connection answers at once. A coin nobody is trading sends nothing for
+ * a while, and so does a connection that has died without saying so: asking tells them apart, and the
+ * dead one is opened again within seconds instead of standing still until the browser gives up on it.
+ */
+export const BINANCE_PING = { every: 6000, payload: JSON.stringify({ method: 'LIST_SUBSCRIPTIONS', id: 1 }) };
 
 /*
  * Price source for coins Binance trades both ways: futures (the USDⓈ-M perpetual, default) or spot (what the
@@ -51,7 +57,15 @@ async function loadSpotListedNow() {
   } catch {
     /* futures prices only */
   }
+  spotListKnown = true;
 }
+let spotListKnown = false;
+/**
+ * In SPOT mode a chart must know which coins have a spot market before it picks where to load from.
+ * Right after the page opens that list is still on its way: without waiting for it (a few seconds at
+ * most) the history came from the perp while the live candles and the price were spot's.
+ */
+const spotListFirst = () => (priceSource === 'spot' && !spotListKnown ? Promise.race([loadSpotListed(), new Promise<void>((r) => setTimeout(r, 4000))]) : null);
 /** does this perp's chart / price come from spot right now */
 export const spotMode = (symbol: string) => priceSource === 'spot' && spotListed.has(symbol);
 
@@ -68,6 +82,12 @@ export interface Candle {
   closed: boolean;
   /** a live update that only knows the latest value: keep the candle's open, widen its high / low */
   merge?: boolean;
+  /**
+   * Live candles: when its close was the price, on the exchange's clock (ms). That is when the exchange
+   * sent the update; for a finished candle, its own last moment (its final numbers go out just after
+   * the next candle has begun, when the price may already be another).
+   */
+  at?: number;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -86,28 +106,129 @@ function rowToCandle(r: any[], closed = true): Candle {
   };
 }
 
-/** Futures-only coins (no Binance spot market) — their seconds candles (1s, 15s) are built from perp trades. */
-const noSpot = new Set<string>();
-export const uses1sTrades = (symbol: string) => noSpot.has(symbol);
+/*
+ * Seconds candles (1s; 15s is built from them).
+ *
+ * Binance futures has 1-second candles too, only not where its other candles are: they are served as
+ * "continuous contract" candles. For a perpetual that is the very same market (sixty of them add up to its
+ * 1m candle exactly). So a seconds chart shows the perp's own price, the one in the title and the tab —
+ * not spot's, which is always a few dollars away on BTC. Spot's seconds are used only where everything
+ * else shows spot too (SPOT mode, and the currencies that only trade on spot).
+ */
+type PerpKind = 'PERPETUAL' | 'TRADIFI_PERPETUAL';
+const PERP_KINDS: PerpKind[] = ['PERPETUAL', 'TRADIFI_PERPETUAL'];
+/** which kind of perp a symbol is (gold and the stock perps are their own kind); null: it has no 1s candles */
+const perpKind = new Map<string, PerpKind | null>();
+const secondsFromSpot = (symbol: string) => isSpotSymbol(symbol) || spotMode(symbol);
+/** a perp without 1s candles of its own: its seconds candles (1s, 15s) are built from its trades */
+export const uses1sTrades = (symbol: string) => perpKind.get(symbol) === null && !secondsFromSpot(symbol);
+
+/**
+ * The perp's own 1s candles as Binance serves them (the newest ones run a few seconds late, see freshEnd);
+ * null when it has none for this perp. `startTime`: the rows from that moment on instead of the newest.
+ */
+async function perpSecondRows(symbol: string, limit: number, endTime?: number, startTime?: number): Promise<Candle[] | null> {
+  const known = perpKind.get(symbol);
+  if (known === null) return null;
+  for (const kind of known ? [known] : PERP_KINDS) {
+    const q = new URLSearchParams({ pair: symbol, contractType: kind, interval: '1s', limit: String(Math.min(limit, 1500)) });
+    if (endTime) q.set('endTime', String(endTime));
+    if (startTime) q.set('startTime', String(startTime));
+    const res = await binanceFetch(`${REST}/fapi/v1/continuousKlines?${q}`);
+    // 400: not this kind of contract (only while finding out which kind it is)
+    if (res.status === 400 && !known) continue;
+    if (!res.ok) throw new Error(`klines ${res.status}`);
+    perpKind.set(symbol, kind);
+    const now = Date.now();
+    return ((await res.json()) as unknown[][]).map((r) => rowToCandle(r, (r[6] as number) < now));
+  }
+  perpKind.set(symbol, null);
+  return null;
+}
+
+/** The perp's own 1s candles, up to this very moment; null when Binance has none for it (they are then built from its trades). */
+async function fetchPerpSeconds(symbol: string, limit: number, endTime?: number): Promise<Candle[] | null> {
+  const rows = await perpSecondRows(symbol, limit, endTime);
+  return endTime || !rows || !rows.length ? rows : freshEnd(symbol, rows);
+}
+
+/**
+ * Binance serves a perp's 1s candles from a copy it refreshes every few seconds: the newest row is 2–6
+ * seconds old and cut off part-way. Its trades are served live. So the last seconds are rebuilt from the
+ * trades made since the newest row began, and the candles end at this very moment, like every other
+ * timeframe's. (If the trades can't be read, the rows are used as they are.)
+ */
+async function freshEnd(symbol: string, rows: Candle[]): Promise<Candle[]> {
+  const cut = rows[rows.length - 1];
+  const before = rows.slice(0, -1);
+  // (not worth holding the chart up for: when the trades take long, say because the minute's allowance of
+  // requests is used up, the chart opens a few seconds short and the live stream fills them in)
+  const made = await Promise.race([secondsFromTrades(symbol, cut.time, before[before.length - 1]?.close).catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), 2500))]);
+  return made && made.length ? [...before, ...made] : rows;
+}
 
 /** Add one futures trade to the candle it falls in (`step` ms long: 1s or 15s); starts a new candle when it is past `cur`. */
-export function tradeToBar(cur: Candle | undefined, t: { p: string; q: string; T: number; m: boolean }, step = 1000): Candle {
+export function tradeToBar(cur: Candle | undefined, t: { p: string; q: string; T: number; m: boolean; f?: number; l?: number }, step = 1000): Candle {
   const time = Math.floor(t.T / step) * step;
   const p = +t.p;
   const q = +t.q;
   const buy = t.m ? 0 : p * q; // m = buyer is maker → seller was the aggressor
-  if (cur && cur.time === time) {
-    return { ...cur, high: Math.max(cur.high, p), low: Math.min(cur.low, p), close: p, volume: cur.volume + q, quoteVolume: cur.quoteVolume + p * q, takerBuyQuote: cur.takerBuyQuote + buy, trades: cur.trades + 1 };
+  // one line of the trade list can be several trades at one price
+  const n = t.f != null && t.l != null ? t.l - t.f + 1 : 1;
+  // (a candle without a trade yet was started from the live price a moment early: this trade is its first)
+  if (cur && cur.time === time && cur.trades > 0) {
+    return { ...cur, high: Math.max(cur.high, p), low: Math.min(cur.low, p), close: p, volume: cur.volume + q, quoteVolume: cur.quoteVolume + p * q, takerBuyQuote: cur.takerBuyQuote + buy, trades: cur.trades + n };
   }
-  return { time, open: p, high: p, low: p, close: p, volume: q, quoteVolume: p * q, takerBuyQuote: buy, trades: 1, closed: false };
+  return { time, open: p, high: p, low: p, close: p, volume: q, quoteVolume: p * q, takerBuyQuote: buy, trades: n, closed: false };
 }
 
-type Trade = { a: number; p: string; q: string; T: number; m: boolean };
-const getTrades = async (symbol: string, fromId?: number): Promise<Trade[]> => {
-  const res = await binanceFetch(`${REST}/fapi/v1/aggTrades?symbol=${symbol}&limit=1000${fromId != null ? `&fromId=${fromId}` : ''}`);
+type Trade = { a: number; p: string; q: string; T: number; m: boolean; f?: number; l?: number };
+/** up to 1000 trades in order: the newest ones, or from a trade number on, or from a moment on */
+const getTrades = async (symbol: string, fromId?: number, startTime?: number): Promise<Trade[]> => {
+  const res = await binanceFetch(`${REST}/fapi/v1/aggTrades?symbol=${symbol}&limit=1000${fromId != null ? `&fromId=${fromId}` : ''}${startTime != null ? `&startTime=${startTime}` : ''}`);
   if (!res.ok) throw new Error(`trades ${res.status}`);
   return (await res.json()) as Trade[];
 };
+
+/** how many requests of 1000 trades the newest seconds may take (a very busy market makes 300+ trades a second) */
+const END_PAGES = 6;
+
+/**
+ * 1s candles built from a perp's trades since `from` (the start of a second) up to this moment. A second
+ * nobody traded in is flat at the last price, like Binance's own (`before`: the price going in). When the
+ * market is too busy to read every trade, they stop at the last second that is complete.
+ */
+async function secondsFromTrades(symbol: string, from: number, before?: number): Promise<Candle[]> {
+  const trades: Trade[] = [];
+  let whole = false;
+  for (let i = 0; i < END_PAGES && !whole; i++) {
+    const page = i ? await getTrades(symbol, trades[trades.length - 1].a + 1) : await getTrades(symbol, undefined, from);
+    trades.push(...page);
+    whole = page.length < 1000;
+  }
+  const bars: Candle[] = [];
+  let price = before;
+  for (const t of trades) {
+    if (t.T < from) continue;
+    const time = Math.floor(t.T / 1000) * 1000;
+    // seconds nobody traded in
+    for (let sec = bars.length ? bars[bars.length - 1].time + 1000 : from; sec < time && price != null; sec += 1000) {
+      bars.push({ time: sec, open: price, high: price, low: price, close: price, volume: 0, quoteVolume: 0, takerBuyQuote: 0, trades: 0, closed: true });
+    }
+    const last: Candle | undefined = bars[bars.length - 1];
+    if (last && last.time === time) bars[bars.length - 1] = tradeToBar(last, t);
+    else {
+      if (last) last.closed = true;
+      bars.push(tradeToBar(undefined, t));
+    }
+    price = +t.p;
+  }
+  // (the newest candle's close is the newest trade's price, on the exchange's clock: see lib/livePrice.ts)
+  if (bars.length && trades.length) bars[bars.length - 1].at = trades[trades.length - 1].T;
+  // the reading stopped in the middle of a second: that one is left out
+  if (!whole) bars.pop();
+  return bars;
+}
 /** a chart built from trades, by trade number: the first trade of its oldest candle and its newest trade */
 const tradeEnds = new Map<string, { first: number; last: number }>();
 /** how many requests of 1000 trades one load makes */
@@ -158,20 +279,26 @@ async function fetchFromTrades(symbol: string, step: number, endTime?: number): 
   }
   // (an older load ends where the chart begins: its newest candle is complete)
   if (endTime) out[out.length - 1].closed = true;
+  else out[out.length - 1].at = trades[trades.length - 1].T;
   tradeEnds.set(key, { first, last: endTime ? ends!.last : trades[trades.length - 1].a });
   return out;
 }
 
 /** give up waiting for a catch-up request after this long: live candles matter more than a perfect join */
 const CATCH_UP_MS = 4000;
+/** how long after a join Binance's own 1s rows for the seconds before it are sure to be out (they run 2–6 s late) */
+const SETTLE_MS = 9000;
 const orGiveUp = <T,>(p: Promise<T>): Promise<T | null> => Promise.race([p.catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), CATCH_UP_MS))]);
+/** a catch-up request, tried once more a moment later if it fails (right after waking, the network is often not quite back) */
+const orAgain = <T,>(load: () => Promise<T>): Promise<T> => load().catch(() => new Promise<T>((ok, no) => setTimeout(() => load().then(ok, no), 3000)));
 
 /**
- * Live candles for a futures-only coin's seconds chart, built from its trades. `last` is the chart's
- * newest candle. The history was loaded a moment before this stream was running, so the trades made in
- * between (and after a dropped connection) are fetched and put in first: no trade is left out or counted twice.
+ * Live candles for a seconds chart built from a perp's trades. `barAt` gives the chart's candle that opens
+ * at a time (the newest one, or the one before: a trade can arrive just after the next candle has started).
+ * The history was loaded a moment before this stream was running, so the trades made in between (and
+ * after a dropped connection) are fetched and put in first: no trade is left out or counted twice.
  */
-export function streamTradeBars(symbol: string, step: number, last: () => Candle | undefined, onCandle: (c: Candle) => void): () => void {
+export function streamTradeBars(symbol: string, step: number, barAt: (time: number) => Candle | undefined, onCandle: (c: Candle) => void): () => void {
   const key = `${symbol}|${step}`;
   let lastId = tradeEnds.get(key)?.last ?? 0;
   let held: Trade[] | null = null;
@@ -180,7 +307,7 @@ export function streamTradeBars(symbol: string, step: number, last: () => Candle
   const apply = (t: Trade) => {
     if (stopped || t.a <= lastId) return;
     lastId = t.a;
-    onCandle(tradeToBar(last(), t, step));
+    onCandle({ ...tradeToBar(barAt(Math.floor(t.T / step) * step), t, step), at: t.T });
   };
   const catchUp = () => {
     held = [];
@@ -193,6 +320,7 @@ export function streamTradeBars(symbol: string, step: number, last: () => Candle
   };
   const stop = reconnectingWs({
     url: `${BINANCE_WS}?streams=${symbol.toLowerCase()}@aggTrade`,
+    ping: BINANCE_PING,
     onReopen: () => {
       if (!held && lastId) catchUp();
     },
@@ -226,9 +354,13 @@ function madeFrom(symbol: string, interval: Interval): Interval | null {
   return interval === '15s' ? '1s' : null;
 }
 
-/** Several candles in a row as one (they must be in time order). */
-function joinBars(parts: Candle[], time: number, step: number): Candle {
-  const c: Candle = { ...parts[0], time, closed: time + step <= Date.now() };
+/**
+ * Several candles in a row as one (they must be in time order); `small` is how long each of them is.
+ * It is finished when its last small candle is: the exchange says so, not this device's clock.
+ */
+function joinBars(parts: Candle[], time: number, step: number, small: number): Candle {
+  const end = parts[parts.length - 1];
+  const c: Candle = { ...parts[0], time, closed: end.closed && end.time + small >= time + step };
   for (let i = 1; i < parts.length; i++) {
     const p = parts[i];
     c.high = Math.max(c.high, p.high);
@@ -239,51 +371,51 @@ function joinBars(parts: Candle[], time: number, step: number): Candle {
     c.takerBuyQuote += p.takerBuyQuote;
     c.trades += p.trades;
   }
+  c.at = end.at;
   return c;
 }
 
 /** Small candles into bigger ones, `step` ms long, starting on round times (00:00:00, :15, :30…). */
-function toBars(rows: Candle[], step: number): { bars: Candle[]; lastParts: Candle[] } {
+function toBars(rows: Candle[], step: number, small: number): Candle[] {
   const bars: Candle[] = [];
   let parts: Candle[] = [];
   let at = -1;
   for (const r of rows) {
     const t = Math.floor(r.time / step) * step;
     if (t !== at) {
-      if (parts.length) bars.push(joinBars(parts, at, step));
+      if (parts.length) bars.push({ ...joinBars(parts, at, step, small), closed: true });
       parts = [];
       at = t;
     }
     parts.push(r);
   }
-  if (parts.length) bars.push(joinBars(parts, at, step));
-  return { bars, lastParts: parts };
+  if (parts.length) bars.push(joinBars(parts, at, step, small));
+  return bars;
 }
 
-/** the small candles inside the newest candle of a built chart: the live stream carries on from them */
+/** the small candles inside the newest two candles of a built chart: the live stream carries on from them */
 const forming = new Map<string, Candle[]>();
-/** at most this many 1s candles per load (15 requests): 1000 candles of 15s, a bit over four hours */
+/** at most this many 1s candles per load from spot (15 requests): 1000 candles of 15s, a bit over four hours */
 const MAX_SECONDS = 15_000;
+/** from futures a request costs more of the minute's allowance: 10 requests, 666 candles of 15s */
+const MAX_PERP_SECONDS = 10_000;
 
 async function fetchMade(symbol: string, interval: Interval, base: Interval, limit: number, endTime?: number): Promise<Candle[]> {
   const step = INTERVAL_MS[interval];
   const n = step / INTERVAL_MS[base];
   let rows: Candle[];
   if (base === '1s') {
-    if (noSpot.has(symbol)) return fetchFromTrades(symbol, step, endTime);
+    const spot = secondsFromSpot(symbol);
+    if (uses1sTrades(symbol)) return fetchFromTrades(symbol, step, endTime);
     const end = endTime ?? Date.now();
-    const pages = Math.max(1, Math.ceil(Math.min(limit * n, MAX_SECONDS) / 1000));
+    const pages = Math.max(1, Math.ceil(Math.min(limit * n, spot ? MAX_SECONDS : MAX_PERP_SECONDS) / 1000));
     // each request is the 1000 seconds before the one after it
-    const page = (k: number) => fetchSpotKlines(symbol, '1s', 1000, end - k * 1_000_000);
-    let first: Candle[];
-    try {
-      first = await page(0);
-    } catch (e) {
-      if (!/klines 400/.test(String(e))) throw e;
-      // no spot market for this coin → its perp trades
-      noSpot.add(symbol);
-      return fetchFromTrades(symbol, step, endTime);
-    }
+    // (the newest request has no end time: only then does a perp's run up to this moment, see freshEnd)
+    const until = (k: number) => (k || endTime ? end - k * 1_000_000 : undefined);
+    const page = (k: number) => (spot ? fetchSpotKlines(symbol, '1s', 1000, until(k)) : fetchPerpSeconds(symbol, 1000, until(k)));
+    const first = await page(0);
+    // a perp without 1s candles → its trades
+    if (!first) return fetchFromTrades(symbol, step, endTime);
     const older = await Promise.all(Array.from({ length: pages - 1 }, (_, k) => page(k + 1).catch(() => null)));
     // only as far back as the pages join up: one that failed would leave a hole
     const hole = older.findIndex((p) => !p || !p.length);
@@ -296,53 +428,60 @@ async function fetchMade(symbol: string, interval: Interval, base: Interval, lim
   } else {
     rows = await fetchKlines(symbol, base, Math.min(limit * n, 1000), endTime);
   }
-  const { bars, lastParts } = toBars(rows, step);
-  if (!endTime) forming.set(`${symbol}|${interval}`, lastParts);
+  const bars = toBars(rows, step, INTERVAL_MS[base]);
+  // (the small candles of the newest two candles: the live stream carries on from them)
+  if (!endTime && bars.length) {
+    const from = bars[Math.max(0, bars.length - 2)].time;
+    forming.set(`${symbol}|${interval}`, rows.filter((r) => r.time >= from));
+  }
   return bars;
 }
 
 /**
  * Live candles of a built timeframe: the small ones as they arrive, joined into the candle they belong to.
- * The history was loaded a moment before this stream was running, and a 1s candle is only sent once, when
- * its second ends. So when the first live one arrives, the ones that ended in between are fetched and put
- * in first: no second is missing from the candle that is forming.
+ * The small candles of the newest two candles come with the load (`forming`), and the stream of small
+ * ones carries on from the newest of them: what was made between the load and its first word, or while
+ * the connection was away, is handed over first (see streamKlines), so no small candle is missing.
  */
-function streamMade(symbol: string, interval: Interval, base: Interval, onCandle: (c: Candle) => void): () => void {
+function streamMade(symbol: string, interval: Interval, base: Interval, onCandle: (c: Candle) => void, onStale?: () => void): () => void {
   const step = INTERVAL_MS[interval];
+  const small = INTERVAL_MS[base];
   const seed = forming.get(`${symbol}|${interval}`) ?? [];
-  let at = seed.length ? Math.floor(seed[0].time / step) * step : -1;
-  let parts = new Map(seed.map((c) => [c.time, c]));
-  let stopped = false;
-  const feed = (c: Candle) => {
-    if (stopped) return;
+  // The small candles of the newest candle, and of the ones before it for as far back as a catch-up
+  // reaches: small candles for those can still arrive (a slow request, the exchange's own numbers for
+  // seconds first built from trades).
+  const groups = new Map<number, Map<number, Candle>>();
+  for (const c of seed) {
     const t = Math.floor(c.time / step) * step;
-    if (t < at) return; // older than what is on the chart
-    if (t > at) {
-      parts = new Map();
-      at = t;
-    }
-    parts.set(c.time, c);
-    onCandle(joinBars([...parts.values()].sort((a, b) => a.time - b.time), t, step));
-  };
-  let held: Candle[] | null = null;
-  let joined = false;
-  const stop = streamKlines(symbol, base, (c) => {
-    if (!joined) {
-      joined = true;
-      held = [];
-      const since = at >= 0 ? at : c.time - step;
-      const n = Math.min(1000, Math.ceil((Date.now() - since) / INTERVAL_MS[base]) + 3);
-      orGiveUp(fetchKlines(symbol, base, n)).then((rows) => {
-        // finished ones only: the one still forming comes from the stream
-        rows?.filter((r) => r.closed && r.time >= since).forEach(feed);
-        const live = held;
-        held = null;
-        live?.forEach(feed);
-      });
-    }
-    if (held) held.push(c);
-    else feed(c);
-  });
+    if (!groups.has(t)) groups.set(t, new Map());
+    groups.get(t)!.set(c.time, c);
+  }
+  /** the newest candle */
+  let at = seed.length ? Math.floor(seed[seed.length - 1].time / step) * step : -1;
+  /** candles before this one are on the chart whole, from the load: their small candles aren't known here */
+  let floor = seed.length ? Math.floor(seed[0].time / step) * step : -1;
+  let stopped = false;
+  const stop = streamKlines(
+    symbol,
+    base,
+    (c) => {
+      if (stopped) return;
+      const t = Math.floor(c.time / step) * step;
+      if (floor < 0) floor = t;
+      if (t < floor) return;
+      if (t > at) {
+        at = t;
+        for (const k of groups.keys()) if (k < at - 1000 * small - step) groups.delete(k);
+      }
+      let parts = groups.get(t);
+      if (!parts) groups.set(t, (parts = new Map()));
+      parts.set(c.time, c);
+      const bar = joinBars([...parts.values()].sort((a, b) => a.time - b.time), t, step, small);
+      onCandle(t < at ? { ...bar, closed: true } : bar);
+    },
+    seed.length ? seed[seed.length - 1].time : undefined,
+    onStale,
+  );
   return () => {
     stopped = true;
     stop();
@@ -356,7 +495,7 @@ const BYBIT_WS = 'wss://stream.bybit.com/v5/public/linear';
 
 // Bybit has no taker-buy split; half is the neutral guess
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const bybitCandle = (start: number, o: any, h: any, l: any, c: any, v: any, q: any, closed: boolean): Candle => ({
+const bybitCandle = (start: number, o: any, h: any, l: any, c: any, v: any, q: any, closed: boolean, at?: number): Candle => ({
   time: start,
   open: +o,
   high: +h,
@@ -368,6 +507,7 @@ const bybitCandle = (start: number, o: any, h: any, l: any, c: any, v: any, q: a
   takerBuyQuote: NaN,
   trades: 0,
   closed,
+  at,
 });
 
 async function fetchBybitKlines(symbol: string, interval: Interval, limit: number, endTime?: number): Promise<Candle[]> {
@@ -417,7 +557,8 @@ const standInUsed = new Map<string, string>();
 
 export function sourceLabel(symbol: string, interval?: Interval): string {
   const plain = !synthetic.has(symbol) && !isBybitSymbol(symbol) && !isHlSymbol(symbol);
-  if (interval && isSpotInterval(interval) && plain) return noSpot.has(symbol) ? 'Binance Perp · from trades' : 'Binance Spot';
+  // seconds candles are always the market's own (see fetchPerpSeconds), never a stand-in
+  if (interval && isSpotInterval(interval) && plain) return secondsFromSpot(symbol) ? 'Binance Spot' : uses1sTrades(symbol) ? 'Binance Perp · from trades' : 'Binance Perp';
   const alt = standInUsed.get(symbol);
   if (alt) return `${alt} (Binance busy)`;
   if (symbol.startsWith('ECB:')) return 'ECB daily reference rate';
@@ -428,17 +569,27 @@ export function sourceLabel(symbol: string, interval?: Interval): string {
   return 'Binance Perp';
 }
 
-/** Live candles for a perp, from whichever exchange lists it. Returns a stop function. */
-export function streamKlines(symbol: string, interval: Interval, onCandle: (c: Candle) => void): () => void {
+/**
+ * Live candles for a perp, from whichever exchange lists it. Returns a stop function.
+ * `from`: when the newest candle already loaded opens. If a candle ended between that load and this
+ * stream's first word, its final numbers are fetched and handed over first (a stream only ever sends the
+ * candle that is forming).
+ */
+export function streamKlines(symbol: string, interval: Interval, onCandle: (c: Candle) => void, from?: number, onStale?: () => void): () => void {
   const syn = synthetic.get(symbol);
   if (syn) return syn.stream(interval, onCandle);
   const base = madeFrom(symbol, interval);
-  if (base) return streamMade(symbol, interval, base, onCandle);
+  if (base) return streamMade(symbol, interval, base, onCandle, onStale);
   const binance = !isBybitSymbol(symbol) && !isHlSymbol(symbol);
-  if (interval === '1s' && binance && noSpot.has(symbol)) {
-    // a futures-only coin: its seconds come from the perp's trades
-    let cur: Candle | undefined;
-    return streamTradeBars(symbol, 1000, () => cur, (c) => onCandle((cur = c)));
+  const perpSeconds = interval === '1s' && binance && !secondsFromSpot(symbol);
+  if (perpSeconds && uses1sTrades(symbol)) {
+    // a perp without 1s candles: its seconds come from its trades
+    const bars = new Map<number, Candle>();
+    return streamTradeBars(symbol, 1000, (time) => bars.get(time), (c) => {
+      bars.set(c.time, c);
+      for (const t of bars.keys()) if (t < c.time - 5000) bars.delete(t);
+      onCandle(c);
+    });
   }
 
   // When the connection comes back after dropping (the phone slept, the network changed), the candles
@@ -446,43 +597,106 @@ export function streamKlines(symbol: string, interval: Interval, onCandle: (c: C
   let lastTime = 0;
   let held: Candle[] | null = null;
   let stopped = false;
+  let joined = from == null;
+  let settleTimer: ReturnType<typeof setTimeout> | undefined;
+  let settleStart = Infinity;
   const give = (c: Candle) => {
     if (stopped) return;
+    if (!joined) {
+      joined = true;
+      if (c.time > from!) catchUp(from!);
+      // (the last few seconds of the load were built from trades)
+      else settle(from! - 8000);
+    }
     if (held) return void held.push(c);
     if (c.time > lastTime) lastTime = c.time;
     onCandle(c);
   };
-  const onReopen = () => {
-    if (!lastTime || held || stopped) return;
-    const since = lastTime;
+  /** The candles since the one that opens at `since`, handed over in order before the live ones go on. */
+  const catchUp = (since: number) => {
+    if (held || stopped) return;
+    // away for longer than one request reaches back: the chart loads afresh instead of showing a hole
+    if ((Date.now() - since) / INTERVAL_MS[interval] > 990 && onStale) return onStale();
     held = [];
-    fetchKlines(symbol, interval, Math.min(1000, Math.ceil((Date.now() - since) / INTERVAL_MS[interval]) + 2))
-      .then((rows) => {
-        const live = held;
-        held = null;
-        rows.filter((r) => r.time >= since).forEach(give);
-        live?.forEach(give);
-      })
-      .catch(() => {
-        const live = held;
-        held = null;
-        live?.forEach(give);
-      });
+    // a perp's seconds, a moment back: straight from its trades (its 1s candles are served a few seconds late)
+    const viaTrades = perpSeconds && Date.now() - since < 8000;
+    const rows = orAgain(() => (viaTrades ? secondsFromTrades(symbol, since) : candlesSince(symbol, interval, since)));
+    // (the seconds built from trades: all of them, or the last few before the request was answered)
+    const settleAfter = () => settle(Math.max(since, viaTrades ? 0 : Date.now() - 8000) - 8000);
+    let late = false;
+    orGiveUp(rows).then((got) => {
+      const live = held;
+      held = null;
+      if (got) got.filter((r) => r.time >= since).forEach(give);
+      else late = true;
+      live?.forEach(give);
+      if (got) settleAfter();
+    });
+    // Too slow for the live candles to wait for: they went ahead, and the finished candles of the gap
+    // take their places on the chart when they do arrive.
+    rows.then(
+      (got) => {
+        if (!late || stopped) return;
+        got.filter((r) => r.closed && r.time >= since && r.time < lastTime).forEach((r) => onCandle(r));
+        settleAfter();
+      },
+      () => {},
+    );
+  };
+  /**
+   * A perp's newest seconds were built from its trades (freshEnd, catchUp), and a trade right at a second's
+   * edge can land on the other side of it than in Binance's own candle. Once Binance's rows for those
+   * seconds are out, a few seconds later, the chart takes them: every finished candle is the exchange's.
+   */
+  const settle = (from: number) => {
+    if (!perpSeconds || stopped) return;
+    // (one still waiting to run is taken along: the earlier start counts)
+    settleStart = Math.min(settleStart, from);
+    clearTimeout(settleTimer);
+    settleTimer = setTimeout(() => {
+      const start = settleStart;
+      settleStart = Infinity;
+      perpSecondRows(symbol, Math.ceil((Date.now() - start) / 1000) + 2, undefined, start)
+        .then((rows) => {
+          // (the newest row is cut off part-way: it is left to the live candles)
+          if (!stopped) rows?.slice(0, -1).forEach((r) => onCandle({ ...r, closed: true }));
+        })
+        .catch(() => {});
+    }, SETTLE_MS);
+  };
+  const onReopen = () => {
+    if (lastTime) catchUp(lastTime);
   };
   const stopWith = (stop: () => void) => () => {
     stopped = true;
+    clearTimeout(settleTimer);
     stop();
   };
 
-  // (1s candles only exist on spot, whichever price source is chosen)
-  if (isSpotSymbol(symbol) || spotMode(symbol) || (interval === '1s' && binance)) {
+  if (isSpotSymbol(symbol) || spotMode(symbol)) {
     return stopWith(
       reconnectingWs({
         url: `${BINANCE_SPOT_WS}?streams=${symbol.toLowerCase()}@kline_${interval}`,
+        ping: BINANCE_PING,
         onReopen,
         onMessage: (m) => {
           const k = m.data?.k;
-          if (k) give(wsKlineToCandle(k));
+          if (k) give(wsKlineToCandle(k, m.data.E));
+        },
+      }),
+    );
+  }
+  if (perpSeconds) {
+    // the perp's own 1s candles (about four updates a second)
+    const kind = (perpKind.get(symbol) ?? 'PERPETUAL').toLowerCase();
+    return stopWith(
+      reconnectingWs({
+        url: `${BINANCE_WS}?streams=${symbol.toLowerCase()}_${kind}@continuousKline_1s`,
+        ping: BINANCE_PING,
+        onReopen,
+        onMessage: (m) => {
+          const k = m.data?.k;
+          if (k) give(wsKlineToCandle(k, m.data.E));
         },
       }),
     );
@@ -511,7 +725,10 @@ export function streamKlines(symbol: string, interval: Interval, onCandle: (c: C
         onReopen,
         onMessage: (m) => {
           if (m.topic !== topic || !Array.isArray(m.data)) return;
-          for (const k of m.data) give(bybitCandle(+k.start, k.open, k.high, k.low, k.close, k.volume, k.turnover, !!k.confirm));
+          for (const k of m.data) {
+            const at = +k.timestamp || +m.ts || undefined;
+            give(bybitCandle(+k.start, k.open, k.high, k.low, k.close, k.volume, k.turnover, !!k.confirm, at && k.confirm && +k.end ? Math.min(at, +k.end) : at));
+          }
         },
       }),
     );
@@ -519,13 +736,31 @@ export function streamKlines(symbol: string, interval: Interval, onCandle: (c: C
   return stopWith(
     reconnectingWs({
       url: `${BINANCE_WS}?streams=${symbol.toLowerCase()}@kline_${interval}`,
+      ping: BINANCE_PING,
       onReopen,
       onMessage: (m) => {
         const k = m.data?.k;
-        if (k) give(wsKlineToCandle(k));
+        if (k) give(wsKlineToCandle(k, m.data.E));
       },
     }),
   );
+}
+
+/**
+ * The candles from the one that opens at `since` up to now, for a catch-up. A request can wait its turn
+ * (the exchange's allowance per minute) and then brings the newest candles of that later moment, which
+ * start after `since`: the ones before them are fetched too, so nothing is missing in between.
+ */
+async function candlesSince(symbol: string, interval: Interval, since: number): Promise<Candle[]> {
+  const step = INTERVAL_MS[interval];
+  let rows = await fetchKlines(symbol, interval, Math.min(1000, Math.ceil((Date.now() - since) / step) + 3));
+  for (let i = 0; i < 3 && rows.length && rows[0].time > since; i++) {
+    const first = rows[0].time;
+    const older = (await fetchKlines(symbol, interval, Math.min(1000, Math.ceil((first - since) / step) + 1), first - 1)).filter((r) => r.time < first);
+    if (!older.length) break;
+    rows = [...older.map((r) => ({ ...r, closed: true })), ...rows];
+  }
+  return rows;
 }
 
 /** fetch, waiting and trying again (up to 3 times) when the exchange answers "too many requests" (429 / 418) */
@@ -539,6 +774,7 @@ async function fetchRetry(url: string, init?: RequestInit): Promise<Response> {
 }
 
 export async function fetchKlines(symbol: string, interval: Interval, limit = 500, endTime?: number): Promise<Candle[]> {
+  await spotListFirst();
   const syn = synthetic.get(symbol);
   if (syn) {
     // calculated markets follow the clock for their live candle, which only works for timeframes that start on round times
@@ -549,40 +785,35 @@ export async function fetchKlines(symbol: string, interval: Interval, limit = 50
   if (base) return fetchMade(symbol, interval, base, limit, endTime);
   if (isBybitSymbol(symbol)) return fetchBybitKlines(symbol, interval, limit, endTime);
   if (isHlSymbol(symbol)) return fetchHlKlines(symbol, interval, limit, endTime);
-  if ((isSpotSymbol(symbol) || spotMode(symbol)) && interval !== '1s') return fetchSpotKlines(symbol, interval, limit, endTime);
-  const spot = isSpotInterval(interval);
-  if (spot && noSpot.has(symbol)) return fetchFromTrades(symbol, 1000, endTime);
+  if (isSpotSymbol(symbol) || spotMode(symbol)) return fetchSpotKlines(symbol, interval, limit, endTime);
+  // the perp's own seconds, or (a perp that has none) candles built from its trades
+  if (interval === '1s') return (await fetchPerpSeconds(symbol, limit, endTime)) ?? fetchFromTrades(symbol, 1000, endTime);
   // Binance futures has asked to wait: load the same coin from Bybit's perp (prices within cents) or from
   // Binance spot (a separate limit) right away, instead of keeping the chart waiting
-  if (!spot && binancePaused('futures')) {
+  if (binancePaused('futures')) {
     const alt = await standIn(symbol, interval, limit, endTime);
     if (alt) return alt;
   }
-  const q = new URLSearchParams({ symbol, interval, limit: String(spot ? Math.min(limit, 1000) : limit) });
+  const q = new URLSearchParams({ symbol, interval, limit: String(limit) });
   if (endTime) q.set('endTime', String(endTime));
   let res: Response;
   try {
-    res = await binanceFetch(spot ? `${SPOT_REST}/api/v3/klines?${q}` : `${REST}/fapi/v1/klines?${q}`, undefined, false, !spot);
+    res = await binanceFetch(`${REST}/fapi/v1/klines?${q}`, undefined, false, true);
   } catch (e) {
     // Binance said wait on this very request: the stand-in now, or wait for Binance if there's none
-    const alt = !spot && (await standIn(symbol, interval, limit, endTime));
+    const alt = await standIn(symbol, interval, limit, endTime);
     if (alt) return alt;
     if (!(e instanceof BinanceBusyError)) throw e;
     res = await binanceFetch(`${REST}/fapi/v1/klines?${q}`);
   }
-  if (spot && res.status === 400) {
-    // no spot market for this coin → fall back to perp trades
-    noSpot.add(symbol);
-    return fetchFromTrades(symbol, 1000, endTime);
-  }
   if (!res.ok) throw new Error(`klines ${res.status}`);
   const rows: unknown[][] = await res.json();
-  if (!spot) standInUsed.delete(symbol);
+  standInUsed.delete(symbol);
   const now = Date.now();
   const out = rows.map((r) => rowToCandle(r, (r[6] as number) < now));
   // a perp younger than the asset: continue further back with an older market that tracks the same thing
   const older = OLDER_HISTORY[symbol];
-  if (older && !spot && out.length < limit) {
+  if (older && out.length < limit) {
     const before = out.length ? out[0].time - 1 : endTime;
     const prev = await fetchSpotKlines(older, interval, limit - out.length, before).catch(() => [] as Candle[]);
     return [...prev.filter((c) => !out.length || c.time < out[0].time), ...out];
@@ -674,9 +905,9 @@ export async function fetchPairKlines(symA: string, symB: string, interval: Inte
   return { candles, lastA: A[A.length - 1] as Candle | undefined, lastB: B[B.length - 1] as Candle | undefined };
 }
 
-/** kline payload from the websocket (k object) */
+/** kline payload from the websocket (k object); `at`: the message's event time */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function wsKlineToCandle(k: any): Candle {
+export function wsKlineToCandle(k: any, at?: number): Candle {
   return {
     time: k.t,
     open: +k.o,
@@ -688,6 +919,7 @@ export function wsKlineToCandle(k: any): Candle {
     takerBuyQuote: +k.Q,
     trades: k.n,
     closed: k.x,
+    at: at != null && k.x ? Math.min(at, k.T) : at,
   };
 }
 

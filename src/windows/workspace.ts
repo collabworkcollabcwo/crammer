@@ -7,6 +7,8 @@ export type WinKind = 'chart' | 'heatmap' | 'liq' | 'liqmap' | 'vol' | 'watch' |
 export interface WinProps {
   coin?: Coin;
   interval?: Interval;
+  /** chart: candles, Heikin Ashi, line… (lib/chartStyle.ts); candles when not set */
+  chartType?: string;
   tab?: string;
   /** chart indicators; undefined = defaults (EMA 20/50/200) */
   indicators?: IndSpec[];

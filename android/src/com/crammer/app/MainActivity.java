@@ -44,6 +44,9 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
+        // A web view multiplies every text size by the phone's "Font size" setting. The screens are laid
+        // out for exact sizes, so the app keeps its own: 100% whatever the phone is set to.
+        s.setTextZoom(100);
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -86,6 +89,11 @@ public class MainActivity extends Activity {
     /**
      * Once per launch: is there a newer Crammer on GitHub? If so, offer it. The new APK is signed with the
      * same key, so Android installs it over this one (nothing to uninstall, settings and widgets stay).
+     *
+     * The app only points the browser at the download; the user installs it. It must stay that way: an
+     * app from outside the Play Store that can install things itself (the REQUEST_INSTALL_PACKAGES or
+     * UPDATE_PACKAGES_WITHOUT_USER_ACTION permission) is blocked by Google Play Protect as harmful.
+     * Version 1.2 tried, and was.
      */
     private void checkForUpdate() {
         new Thread(() -> {

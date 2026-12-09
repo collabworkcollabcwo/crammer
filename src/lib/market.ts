@@ -3,12 +3,12 @@
  * + liquidations aggregated from Binance, Bybit and OKX.
  */
 import { binanceFetch } from './binanceGate';
-import { BINANCE_SPOT_WS, BINANCE_WS, fetchKlines, fetchOpenInterest, getPriceSource, loadSpotListed, onPriceSource, spotMode } from './binance';
+import { BINANCE_PING, BINANCE_SPOT_WS, BINANCE_WS, fetchKlines, fetchOpenInterest, getPriceSource, loadSpotListed, onPriceSource, spotMode } from './binance';
 import { startMcap } from './mcap';
 import { useMemo } from 'react';
 import { createStore, useStore } from './store';
 import { bybitSymbolFor, coinForOkxBase, coinsStore, getMyCoins, loadOkxContracts, loadUniverse, meta, okxBaseFor, okxContractSize, pairParts, type Coin, pairScale, coinOfBybitSymbol } from './symbols';
-import { onWake, reconnectingWs } from './ws';
+import { every, onWake, reconnectingWs } from './ws';
 
 export interface Ticker {
   last: number;
@@ -20,6 +20,13 @@ export interface Ticker {
   /** direction of the latest tick, for flashing */
   tick: 1 | -1 | 0;
   ts: number;
+  /**
+   * When `last` was the price, on the exchange's clock (ms). Several live feeds can carry one market's
+   * price (every trade, a once-a-second summary, an open chart's candles): a price only ever gives way
+   * to a newer one, so every place that shows it has the same number. (For a quote or a calculated
+   * value there is no such clock: this device's.)
+   */
+  at: number;
 }
 
 export interface Funding {
@@ -67,7 +74,7 @@ export function pairTicker(a: Ticker | undefined, b: Ticker | undefined, scale =
   if (!a || !b || !b.last) return undefined;
   const last = (a.last / b.last) * scale;
   const open = a.open24 && b.open24 ? (a.open24 / b.open24) * scale : last;
-  return { last, open24: open, high24: Math.max(last, open), low24: Math.min(last, open), chgPct: open ? (last / open - 1) * 100 : 0, quoteVol24: a.quoteVol24, tick: 0, ts: Math.max(a.ts, b.ts) };
+  return { last, open24: open, high24: Math.max(last, open), low24: Math.min(last, open), chgPct: open ? (last / open - 1) * 100 : 0, quoteVol24: a.quoteVol24, tick: 0, ts: Math.max(a.ts, b.ts), at: Math.max(a.at, b.at) };
 }
 
 /** Live ticker for a coin or a pair. */
@@ -184,12 +191,13 @@ function startBinance() {
             const prev = tickers[coin];
             // in SPOT mode a coin listed on Binance spot takes its numbers from the spot feed below
             if (spotMode(d.s) && spotTs[coin] && Date.now() - spotTs[coin] < 5000) continue;
-            // coins on screen get every trade (watchLive); this once-a-second summary must not set them back
-            const live = prev && liveTs[coin] && Date.now() - liveTs[coin] < 3000;
-            const last = live ? prev.last : +d.c;
+            // coins on screen get every trade (watchLive); this once-a-second summary must not set them back,
+            // nor may it replace a price that is newer than itself
+            const keep = prev && ((liveTs[coin] && Date.now() - liveTs[coin] < 3000) || prev.at > d.E);
+            const last = keep ? prev.last : +d.c;
             const open = +d.o;
             const tick: Ticker['tick'] = prev ? (last > prev.last ? 1 : last < prev.last ? -1 : prev.tick) : 0;
-            tickers[coin] = { last, open24: open, high24: +d.h, low24: +d.l, chgPct: open ? ((last - open) / open) * 100 : 0, quoteVol24: +d.q, tick, ts: d.E };
+            tickers[coin] = { last, open24: open, high24: +d.h, low24: +d.l, chgPct: open ? ((last - open) / open) * 100 : 0, quoteVol24: +d.q, tick, ts: d.E, at: keep ? prev.at : d.E };
           }
           return { tickers };
         });
@@ -247,11 +255,12 @@ function syncSpotAll() {
           // only coins whose futures symbol is the same spot symbol (not 1000PEPE vs PEPE)
           if (!coin || !spotMode(d.s) || meta(coin).binance !== d.s) continue;
           const prev = tickers[coin];
-          const live = prev && liveTs[coin] && Date.now() - liveTs[coin] < 3000;
-          const last = live ? prev.last : +d.c;
+          // the first spot price after switching to SPOT replaces the futures one, whatever its time
+          const keep = prev && spotTs[coin] && ((liveTs[coin] && Date.now() - liveTs[coin] < 3000) || prev.at > d.E);
+          const last = keep ? prev.last : +d.c;
           const open = +d.o;
           spotTs[coin] = Date.now();
-          tickers[coin] = { last, open24: open, high24: Math.max(+d.h, last), low24: Math.min(+d.l, last), chgPct: open ? ((last - open) / open) * 100 : 0, quoteVol24: +d.q, tick: prev ? (last > prev.last ? 1 : last < prev.last ? -1 : prev.tick) : 0, ts: d.E };
+          tickers[coin] = { last, open24: open, high24: Math.max(+d.h, last), low24: Math.min(+d.l, last), chgPct: open ? ((last - open) / open) * 100 : 0, quoteVol24: +d.q, tick: prev ? (last > prev.last ? 1 : last < prev.last ? -1 : prev.tick) : 0, ts: d.E, at: keep ? prev.at : d.E };
         }
         return { tickers };
       });
@@ -269,7 +278,7 @@ function syncSpotAll() {
 const liveWatch = new Map<Coin, number>();
 const liveTs: Record<string, number> = {};
 let liveStop: (() => void) | null = null;
-let liveFlush: ReturnType<typeof setInterval> | undefined;
+let liveFlush: (() => void) | null = null;
 let liveKey = '';
 let liveTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -297,8 +306,8 @@ function restartLive() {
   if (key === liveKey) return;
   liveKey = key;
   liveStop?.();
-  clearInterval(liveFlush);
-  liveStop = null;
+  liveFlush?.();
+  liveStop = liveFlush = null;
   if (!coins.length) return;
   const bySymbol = new Map(coins.map((c) => [meta(c).binance, c]));
   const pending = new Map<Coin, { p: number; T: number }>();
@@ -307,18 +316,17 @@ function restartLive() {
     if (!d || d.e !== 'aggTrade') return;
     const coin = bySymbol.get(d.s);
     if (!coin) return;
+    // (only noted here: a busy coin makes hundreds of trades a second, and each write redraws the screen)
     pending.set(coin, { p: +d.p, T: d.T });
-    // a background tab runs timers once a second at best: write straight away there
-    if (document.hidden) flush();
   };
   const fut = coins.filter((c) => !onSpot(c));
   const spot = coins.filter(onSpot);
   const stops = [
-    fut.length ? reconnectingWs({ url: `${BINANCE_WS}?streams=${fut.map((c) => `${meta(c).binance.toLowerCase()}@aggTrade`).join('/')}`, onMessage: onTrade }) : null,
-    spot.length ? reconnectingWs({ url: `${BINANCE_SPOT_WS}?streams=${spot.map((c) => `${meta(c).binance.toLowerCase()}@aggTrade`).join('/')}`, onMessage: onTrade }) : null,
+    fut.length ? reconnectingWs({ url: `${BINANCE_WS}?streams=${fut.map((c) => `${meta(c).binance.toLowerCase()}@aggTrade`).join('/')}`, ping: BINANCE_PING, onMessage: onTrade }) : null,
+    spot.length ? reconnectingWs({ url: `${BINANCE_SPOT_WS}?streams=${spot.map((c) => `${meta(c).binance.toLowerCase()}@aggTrade`).join('/')}`, ping: BINANCE_PING, onMessage: onTrade }) : null,
   ];
   liveStop = () => stops.forEach((s) => s?.());
-  // at most 10 screen updates a second
+  // at most 10 screen updates a second (in a background tab two: see `every`)
   const flush = () => {
     if (!pending.size) return;
     const batch = [...pending];
@@ -328,14 +336,35 @@ function restartLive() {
       for (const [coin, { p, T }] of batch) {
         const prev = tickers[coin];
         liveTs[coin] = Date.now();
-        if (!prev) continue;
+        // (a price that is already newer than this trade stays: an open chart's candle got here first)
+        if (!prev || prev.at > T) continue;
         const tick: Ticker['tick'] = p > prev.last ? 1 : p < prev.last ? -1 : prev.tick;
-        tickers[coin] = { ...prev, last: p, high24: Math.max(prev.high24, p), low24: Math.min(prev.low24, p), chgPct: prev.open24 ? ((p - prev.open24) / prev.open24) * 100 : prev.chgPct, tick, ts: T };
+        tickers[coin] = { ...prev, last: p, high24: Math.max(prev.high24, p), low24: Math.min(prev.low24, p), chgPct: prev.open24 ? ((p - prev.open24) / prev.open24) * 100 : prev.chgPct, tick, ts: T, at: T };
       }
       return { tickers };
     });
   };
-  liveFlush = setInterval(flush, 100);
+  liveFlush = every(100, flush);
+}
+
+/**
+ * A price from another live feed of the same market: the close of an open chart's newest candle, with the
+ * exchange's clock for it. It is taken when it is newer than the price showing, so the title, the tab and
+ * the lists are never behind the chart (see lib/livePrice.ts for the other direction).
+ */
+export function offerPrice(coin: Coin, price: number, at: number) {
+  // (in a background tab nobody is comparing the two, and the tab should do as little as it can)
+  if (document.hidden) return;
+  const now = market.get().tickers[coin];
+  if (!now || !(price > 0) || !(at > now.at)) return;
+  market.set((s) => {
+    const prev = s.tickers[coin];
+    if (!prev || !(at > prev.at)) return {};
+    // the same price, only confirmed for a later moment: nothing to show, nothing flashes
+    if (price === prev.last) return { tickers: { ...s.tickers, [coin]: { ...prev, at } } };
+    const tick: Ticker['tick'] = price > prev.last ? 1 : -1;
+    return { tickers: { ...s.tickers, [coin]: { ...prev, last: price, high24: Math.max(prev.high24, price), low24: Math.min(prev.low24, price), chgPct: prev.open24 ? ((price - prev.open24) / prev.open24) * 100 : prev.chgPct, tick, ts: at, at } } };
+  });
 }
 
 /* ---------------- Bybit ---------------- */
@@ -392,11 +421,14 @@ function startBybitTickers() {
       for (const sym of done) {
         const r = raw[sym];
         const coin = coinOfBybitSymbol(sym) ?? sym.slice(0, -4);
-        const last = +r.lastPrice;
+        const prev = tickers[coin];
+        /** Bybit's clock when it sent this */
+        const at = +r.at || Date.now();
+        // (an open chart's candle can have brought a newer price already)
+        const last = prev && prev.at > at ? prev.last : +r.lastPrice;
         const open = +r.prevPrice24h || last;
         if (!last) continue;
-        const prev = tickers[coin];
-        tickers[coin] = { last, open24: open, high24: +r.highPrice24h || last, low24: +r.lowPrice24h || last, chgPct: open ? (last / open - 1) * 100 : 0, quoteVol24: +r.turnover24h || 0, tick: prev ? (last > prev.last ? 1 : last < prev.last ? -1 : prev.tick) : 0, ts: Date.now() };
+        tickers[coin] = { last, open24: open, high24: +r.highPrice24h || last, low24: +r.lowPrice24h || last, chgPct: open ? (last / open - 1) * 100 : 0, quoteVol24: +r.turnover24h || 0, tick: prev ? (last > prev.last ? 1 : last < prev.last ? -1 : prev.tick) : 0, ts: Date.now(), at: prev && prev.at > at ? prev.at : at };
         if (r.fundingRate != null) funding[coin] = { rate: +r.fundingRate, hours: +r.fundingIntervalHour || 8, next: +r.nextFundingTime, mark: +r.markPrice, index: +r.indexPrice };
       }
       return { tickers, funding };
@@ -405,7 +437,7 @@ function startBybitTickers() {
   fetch('https://api.bybit.com/v5/market/tickers?category=linear')
     .then((r) => r.json())
     .then((j) => {
-      for (const r of j.result?.list ?? []) if (want.has(r.symbol)) (raw[r.symbol] = { ...raw[r.symbol], ...r }), dirty.add(r.symbol);
+      for (const r of j.result?.list ?? []) if (want.has(r.symbol)) (raw[r.symbol] = { ...raw[r.symbol], ...r, at: +j.time || Date.now() }), dirty.add(r.symbol);
       flush();
     })
     .catch(() => {});
@@ -419,11 +451,11 @@ function startBybitTickers() {
     onMessage: (m) => {
       const d = m.data;
       if (!m.topic?.startsWith('tickers.') || !d?.symbol) return;
-      raw[d.symbol] = { ...raw[d.symbol], ...d };
+      raw[d.symbol] = { ...raw[d.symbol], ...d, at: +m.ts || Date.now() };
       dirty.add(d.symbol);
     },
   });
-  setInterval(flush, 500);
+  every(500, flush);
 }
 
 /** Prices for the Hyperliquid markets (stock indexes): one request per market group every 2 seconds. */
@@ -467,7 +499,7 @@ function startHlTickers() {
             const rec = { hi: Math.max(r.hi, last), lo: Math.min(r.lo, last) };
             range.set(coin, rec);
             const prev = tickers[coin];
-            tickers[coin] = { last, open24: open, high24: rec.hi, low24: rec.lo, chgPct: open ? (last / open - 1) * 100 : 0, quoteVol24: +x.dayNtlVlm || 0, tick: prev ? (last > prev.last ? 1 : last < prev.last ? -1 : prev.tick) : 0, ts: Date.now() };
+            tickers[coin] = { last, open24: open, high24: rec.hi, low24: rec.lo, chgPct: open ? (last / open - 1) * 100 : 0, quoteVol24: +x.dayNtlVlm || 0, tick: prev ? (last > prev.last ? 1 : last < prev.last ? -1 : prev.tick) : 0, ts: Date.now(), at: Date.now() };
             // Hyperliquid pays funding every hour
             funding[coin] = { rate: +x.funding, hours: 1, next: Math.ceil(Date.now() / 3_600_000) * 3_600_000, mark: +x.markPx, index: +x.oraclePx };
           });
@@ -479,7 +511,7 @@ function startHlTickers() {
     }
   };
   poll();
-  setInterval(poll, 2000);
+  every(2000, poll);
 }
 
 /** Prices for the currencies that live on Binance spot (USDTTRY…): a snapshot, then their mini-ticker streams. */
@@ -494,10 +526,14 @@ function startSpotTickers() {
       for (const r of rows) {
         const coin = bySym.get(r.s ?? r.symbol);
         if (!coin) continue;
-        const last = +(r.c ?? r.lastPrice);
-        const open = +(r.o ?? r.openPrice);
         const prev = tickers[coin];
-        tickers[coin] = { last, open24: open, high24: +(r.h ?? r.highPrice), low24: +(r.l ?? r.lowPrice), chgPct: open ? (last / open - 1) * 100 : 0, quoteVol24: +(r.q ?? r.quoteVolume) || 0, tick: prev ? (last > prev.last ? 1 : last < prev.last ? -1 : prev.tick) : 0, ts: Date.now() };
+        /** Binance's clock for this summary */
+        const at = +(r.E ?? r.closeTime) || Date.now();
+        // on screen it follows every trade (watchLive): the summary must not set it back
+        const keep = prev && ((liveTs[coin] && Date.now() - liveTs[coin] < 3000) || prev.at > at);
+        const last = keep ? prev.last : +(r.c ?? r.lastPrice);
+        const open = +(r.o ?? r.openPrice);
+        tickers[coin] = { last, open24: open, high24: +(r.h ?? r.highPrice), low24: +(r.l ?? r.lowPrice), chgPct: open ? (last / open - 1) * 100 : 0, quoteVol24: +(r.q ?? r.quoteVolume) || 0, tick: prev ? (last > prev.last ? 1 : last < prev.last ? -1 : prev.tick) : 0, ts: Date.now(), at: keep ? prev.at : at };
       }
       return { tickers };
     });
@@ -505,7 +541,7 @@ function startSpotTickers() {
     .then((r) => r.json())
     .then((rows) => Array.isArray(rows) && put(rows))
     .catch(() => {});
-  reconnectingWs({ url: `${BINANCE_SPOT_WS}?streams=${[...bySym.keys()].map((s) => `${s.toLowerCase()}@miniTicker`).join('/')}`, onMessage: (m) => m.data && put([m.data]) });
+  reconnectingWs({ url: `${BINANCE_SPOT_WS}?streams=${[...bySym.keys()].map((s) => `${s.toLowerCase()}@miniTicker`).join('/')}`, ping: BINANCE_PING, onMessage: (m) => m.data && put([m.data]) });
 }
 
 /* ---------------- OKX ---------------- */
@@ -621,7 +657,7 @@ async function pollOi() {
 async function seedTickers(unchanged?: MarketState['tickers']) {
   try {
     const res = await binanceFetch('https://fapi.binance.com/fapi/v1/ticker/24hr');
-    const rows = (await res.json()) as { symbol: string; lastPrice: string; openPrice: string; highPrice: string; lowPrice: string; priceChangePercent: string; quoteVolume: string }[];
+    const rows = (await res.json()) as { symbol: string; lastPrice: string; openPrice: string; highPrice: string; lowPrice: string; priceChangePercent: string; quoteVolume: string; closeTime?: number }[];
     if (!Array.isArray(rows)) return;
     market.set((s) => {
       const tickers = { ...s.tickers };
@@ -634,7 +670,7 @@ async function seedTickers(unchanged?: MarketState['tickers']) {
           // in SPOT mode these coins take their numbers from the spot feed, not from futures
           if (spotMode(r.symbol)) continue;
         }
-        tickers[coin] = { last: +r.lastPrice, open24: +r.openPrice, high24: +r.highPrice, low24: +r.lowPrice, chgPct: +r.priceChangePercent, quoteVol24: +r.quoteVolume, tick: 0, ts: Date.now() };
+        tickers[coin] = { last: +r.lastPrice, open24: +r.openPrice, high24: +r.highPrice, low24: +r.lowPrice, chgPct: +r.priceChangePercent, quoteVol24: +r.quoteVolume, tick: 0, ts: Date.now(), at: r.closeTime || Date.now() };
       }
       return { tickers };
     });
@@ -704,7 +740,7 @@ export function startMarket() {
   });
   pollOi();
   setInterval(pollOi, 30_000);
-  setInterval(flushLiqs, 500);
+  every(500, flushLiqs);
   setInterval(persistLiqs, 10_000);
   window.addEventListener('beforeunload', persistLiqs);
 }

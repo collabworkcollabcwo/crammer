@@ -65,6 +65,9 @@ export function HelpWindow({ win, focused }: { win: Win; focused: boolean }) {
             Indicators: press <b>Indicators</b> on the chart, or type <code>EMA 200</code>, <code>RSI</code>, <code>BB</code>, <code>VWAP</code>, <code>MACD</code>. Click an indicator's name on the chart
             to change its length or colour.
           </li>
+          <li>
+            Chart type and colours: press <b>Style</b> on the chart for candles, hollow candles, Heikin Ashi, bars, line, step line, area or baseline, and your own up and down colours.
+          </li>
           <li>Click a coin anywhere to show it on the chart. Shift-click opens a new chart. Right-click gives more, including a new browser tab.</li>
           <li>On US stocks, the button in the chart's bottom-right corner shows the session (premarket, open, after-hours) and draws the live extended-hours price.</li>
         </ul>
