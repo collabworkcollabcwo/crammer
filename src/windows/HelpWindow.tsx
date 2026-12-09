@@ -69,7 +69,7 @@ export function HelpWindow({ win, focused }: { win: Win; focused: boolean }) {
           </li>
           <li>Chart volume bars: bright = good volume (≥ 1.3× average), faded = thin volume (&lt; 0.7×)</li>
         </ul>
-        <p className="muted small">Data: Binance USDⓈ-M perps (prices, candles, funding, OI; 1s candles come from Binance spot since futures has none) · liquidations from Binance, Bybit, OKX · Hyperliquid public API.</p>
+        <p className="muted small">Data: Binance USDⓈ-M perps (prices, candles, funding, OI) · liquidations from Binance, Bybit, OKX · Hyperliquid public API.</p>
       </div>
     </WindowFrame>
   );
