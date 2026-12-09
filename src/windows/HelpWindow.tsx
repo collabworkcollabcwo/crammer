@@ -85,6 +85,10 @@ export function HelpWindow({ win, focused }: { win: Win; focused: boolean }) {
             Your position, its take profit, stop loss and liquidation price, and every waiting order are lines on the chart. Drag a tag up or down to move its line; ✕ on a tag removes it, and on the
             position closes it.
           </li>
+          <li>
+            Before you trade: click into the order form's Take profit or Stop loss and its line appears on the chart, to drag where you want it. Moving the leverage shows for a few seconds where a
+            long and a short would be liquidated.
+          </li>
           <li>Orders are also filled while the terminal is closed: when you open it again, it goes through the candles made meanwhile and fills what the price reached, in order.</li>
           <li>
             Every account starts with $10,000. <b>Get more money</b> in the Paper window adds another $10,000 each time you press it. The gear turns trading fees off or starts the account over.
@@ -97,6 +101,11 @@ export function HelpWindow({ win, focused }: { win: Win; focused: boolean }) {
           <li>
             Leverage goes up to 1000x. Exchanges give less the bigger the position (Binance: at most 100x on a $500,000 Bitcoin position); above theirs the margin a position has to keep is
             scaled down to fit. At 1000x a position is liquidated after a move of about 0.05%.
+          </li>
+          <li>
+            Every position has its own money (isolated margin): the Cost in the order form is the most it can lose, and a liquidation takes that, not the rest of your balance. A market order
+            that fills above the exchange's mark price (below it, for a short) sets that difference aside too, as exchanges do, so a new position always starts with all of its room. The most
+            your balance can open is worked out at the price showing; when the order book gives a worse one, the order is cut to what the balance covers.
           </li>
         </ul>
 

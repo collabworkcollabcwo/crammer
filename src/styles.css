@@ -5823,7 +5823,8 @@ span.pin.on,
 }
 .pt-lev-num {
   flex: none;
-  width: 62px;
+  /* (four digits: 1000x) */
+  width: 74px;
 }
 .pt-two {
   display: grid;
@@ -6288,6 +6289,18 @@ span.pin.on,
 .pl-tag.movable {
   cursor: ns-resize;
   touch-action: none;
+}
+/* the order form's own lines: not an order yet (dashed), or only a look at where liquidation would be (see-through, and the chart under it stays usable) */
+.pl-tag.pl-draft {
+  border-style: dashed;
+}
+.pl-tag.pl-preview {
+  border-style: dashed;
+  opacity: 0.88;
+  pointer-events: none;
+}
+.pl-tag.pl-preview > span {
+  text-transform: capitalize;
 }
 .pl-tag.moving {
   box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.12), 0 4px 14px rgba(0, 0, 0, 0.6);

@@ -20,7 +20,7 @@ import { Chips, CoinSheet, Pct, Star, tap } from './shared';
 import { PaperAccount, PaperBook } from '../components/PaperBook';
 import { PaperLines } from '../components/PaperLines';
 import { PaperTicket } from '../components/PaperTicket';
-import { usePaper } from '../lib/paper';
+import { keepLiqPreview, usePaper } from '../lib/paper';
 import { mToast } from './toast';
 
 /*
@@ -811,7 +811,13 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
 }
 
 /** Paper trading on the phone: the account, the order form for the market on the chart, and what is open. */
-function TradeSheet({ coin, onCoin, onShow, onClose }: { coin: Coin; onCoin: (c: Coin) => void; onShow: (c: Coin) => void; onClose: () => void }) {
+function TradeSheet({ coin, onCoin, onShow, onClose: done }: { coin: Coin; onCoin: (c: Coin) => void; onShow: (c: Coin) => void; onClose: () => void }) {
+  // (the form covers the chart: where the leverage picked here would be liquidated is shown once it is out of the way)
+  const [openedAt] = useState(() => Date.now());
+  const onClose = () => {
+    keepLiqPreview(coin, openedAt);
+    done();
+  };
   useBack(true, onClose);
   return (
     <div className="m-sheet m-trade">

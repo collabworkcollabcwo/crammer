@@ -18,6 +18,7 @@ import {
   liqPrice,
   maintenance,
   MAX_LEVERAGE,
+  maxValue,
   moveOrder,
   newAccount,
   place,
@@ -688,6 +689,69 @@ const meets = (p: Position) => {
   }
   check('random run on Binance’s table: nothing inconsistent', bad, 0);
   check('random run on Binance’s table: it traded, and positions were liquidated', a.fills.length >= 500 && liqs > 20, true);
+}
+
+{
+  // 27. the open loss: a position that opens at a worse price than the mark price sets the difference aside
+  //     on top of its margin (Binance: cost = initial margin + open loss), so it starts with all of its room
+  const mark = 100_000;
+  const r = place(newAccount(), { coin: 'BNB', side: 'long', type: 'market', size: 0.5, leverage: 1000 }, 100_020, T, 100_060, mark);
+  const a = must(r);
+  const p = a.positions.BNB;
+  check('a 1000x long filled 60 above the mark price: margin is the 1000th of its value plus the open loss', p.margin, (0.5 * 100_060) / 1000 + 0.5 * 60);
+  check('profit in % is still counted on the 1000th alone', initialMargin(p), (0.5 * 100_060) / 1000);
+  check('and its leverage is still 1000x', leverageOf(p), 1000);
+  check('without the open loss it would be liquidated the moment it opens (its liquidation price is above the mark price)', liqPrice(held('BNB', 'long', 0.5, 100_060, 1000)) > mark, true);
+  check('with it, it is not', advance(a, 'BNB', mark, mark, T + 1, false, 'liq').acc.positions.BNB != null, true);
+  check('it is liquidated where a long opened AT the mark price would be', Math.abs(liqPrice(p) - liqPrice(held('BNB', 'long', 0.5, mark, 1000))) < 0.1, true);
+  check('that is below the mark price: room to breathe', liqPrice(p) < mark - 30, true);
+  check('at that price it has exactly what it has to keep', meets(p), true);
+  const gone = advance(a, 'BNB', mark, liqPrice(p) - 1, T + 2, false, 'liq').acc;
+  check('the mark price falling there liquidates it', gone.positions.BNB, undefined);
+  check('and the margin with its open loss is what it cost', gone.balance, START_BALANCE - 0.5 * 100_060 * 0.0005 - p.margin);
+  conserved('open loss, liquidated', gone);
+
+  const sh = must(place(newAccount(), { coin: 'BNB', side: 'short', type: 'market', size: 0.5, leverage: 1000 }, 99_980, T, 99_940, mark)).positions.BNB;
+  check('a short filled 60 below the mark price: the same', sh.margin, (0.5 * 99_940) / 1000 + 0.5 * 60);
+  check('its liquidation price is above the mark price', liqPrice(sh) > mark + 30, true);
+  const better = must(place(newAccount(), { coin: 'BNB', side: 'long', type: 'market', size: 0.5, leverage: 1000 }, 100_000, T, 99_990, mark)).positions.BNB;
+  check('a long filled below the mark price has no open loss', better.margin, (0.5 * 99_990) / 1000);
+  const noMark = must(place(newAccount(), { coin: 'BNB', side: 'long', type: 'market', size: 0.5, leverage: 1000 }, 100_000, T, 100_030)).positions.BNB;
+  check('a market without a mark price: measured by the price showing', noMark.margin, (0.5 * 100_030) / 1000 + 0.5 * 30);
+
+  const more = must(place(a, { coin: 'BNB', side: 'long', type: 'market', size: 0.5, leverage: 1000 }, 100_020, T + 3, 100_080, mark)).positions.BNB;
+  check('adding to it: the second order sets its own open loss aside too', more.margin, p.margin + (0.5 * 100_080) / 1000 + 0.5 * 80);
+  check('the leverage of the two together is still 1000x', leverageOf(more), 1000);
+
+  // an order that fills later is measured by the mark price of that moment
+  const waiting = must(place(newAccount(), { coin: 'BNB', side: 'long', type: 'stop', price: 100_100, size: 0.5, leverage: 1000 }, 100_000, T));
+  const filled = advance(waiting, 'BNB', 100_000, 100_100, T + 4, false, 'orders', 100_050).acc.positions.BNB;
+  check('a stop that fills 50 above the mark price sets that aside', filled.margin, (0.5 * 100_100) / 1000 + 0.5 * 50);
+}
+
+{
+  // 28. the most the balance covers, sized at the price showing, still goes through when the order book
+  //     gives a worse price (or there is an open loss): it is cut to what the balance covers
+  const last = 100_000;
+  const size = (maxValue(START_BALANCE, 1000, 0.0005) * 0.9995) / last;
+  const r = place(newAccount(), { coin: 'BNB', side: 'long', type: 'market', size, leverage: 1000 }, last, T, 100_080, 99_990);
+  check('100% of the balance at 1000x, filled 0.08% higher: no refusal', r.error, undefined);
+  const a = r.acc;
+  const p = a.positions.BNB;
+  const per = 100_080 * (1 / 1000 + 0.0005) + 90;
+  check('its size is what the balance covers at the price it got, in the market’s steps', p.size, toStep(START_BALANCE / per, 0.001));
+  check('nothing is owed: margin and fee fit the wallet', usedMargin(a) <= a.balance * (1 + 1e-9), true);
+  check('and nearly all of it is used', available(a) < 1, true);
+  check('it is not liquidated at the mark price it opened at', advance(a, 'BNB', 99_990, 99_990, T + 1, false, 'liq').acc.positions.BNB != null, true);
+  conserved('cut to fit', a);
+  check('an order the balance does not cover at the price showing is still refused', place(newAccount(), { coin: 'BNB', side: 'long', type: 'market', size: size * 2, leverage: 1000 }, last, T, 100_080, 99_990).error?.startsWith('Not enough balance'), true);
+  check('with more money the same press works again (10,000 more, twice the size)', place(must(addFunds(newAccount())), { coin: 'BNB', side: 'long', type: 'market', size: size * 2, leverage: 1000 }, last, T, 100_150, 99_990).error, undefined);
+
+  // a waiting order sized for the whole balance at its own price: filled, not cancelled, when the mark price is a little lower then
+  const lim = must(place(newAccount(), { coin: 'BNB', side: 'long', type: 'limit', price: 99_000, size: (maxValue(START_BALANCE, 100, 0.0002) * 0.9995) / 99_000, leverage: 100 }, last, T));
+  const got = advance(lim, 'BNB', last, 98_900, T + 2, false, 'orders', 98_990);
+  check('a limit for the whole balance fills when the mark price is below it', got.acc.positions.BNB != null && !got.events.some((e) => e.kind === 'cancelled'), true);
+  check('and what it needs fits the wallet', usedMargin(got.acc) <= got.acc.balance * (1 + 1e-9), true);
 }
 
 console.log(`${passed} passed, ${failed} failed`);

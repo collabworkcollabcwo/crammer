@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { dirClass, fmtPct, fmtPrice } from '../lib/format';
 import { useTicker } from '../lib/market';
-import { fmtMoney, fmtSize, paper, placeOrder, priceOf, setLeverage, usePaper } from '../lib/paper';
+import { fmtMoney, fmtSize, followLiqPreview, orderDraft, paper, placeOrder, previewLiq, priceOf, setDraft, setLeverage, usePaper, type LiqPreview } from '../lib/paper';
 import { available, exchangeMaxLeverage, feeRate, liqPrice, MAX_LEVERAGE, maxValue, rules, toStep, type Side } from '../lib/paperCore';
+import { useStore } from '../lib/store';
 import { meta, pairParts, plainName, type Coin } from '../lib/symbols';
 
 /** "1,250.5" → 1250.5; NaN when it is not a number */
@@ -39,8 +40,12 @@ export function PaperTicket({ coin, onPickCoin }: { coin: Coin; onPickCoin: (c: 
   const [price, setPrice] = useState('');
   const [amount, setAmount] = useState('');
   const [unit, setUnit] = useState<'usd' | 'coin'>('usd');
-  const [tp, setTp] = useState('');
-  const [sl, setSl] = useState('');
+  // the take profit and stop loss live where the chart can reach them: there they are lines to drag (see OrderDraft)
+  const draft = useStore(orderDraft, (s) => s);
+  const tp = draft.coin === coin ? draft.tp : '';
+  const sl = draft.coin === coin ? draft.sl : '';
+  /** the field whose first line the chart was just asked for */
+  const asked = useRef<'tp' | 'sl' | null>(null);
   const [reduce, setReduce] = useState(false);
   const [levText, setLevText] = useState(String(lev));
   const [msg, setMsg] = useState<{ text: string; bad: boolean } | null>(null);
@@ -50,11 +55,17 @@ export function PaperTicket({ coin, onPickCoin }: { coin: Coin; onPickCoin: (c: 
   // another market has other prices: the ones typed for the last one go
   useEffect(() => {
     setPrice('');
-    setTp('');
-    setSl('');
+    // (the same market again, the phone's form reopened: what was set up for it is still there)
+    if (orderDraft.get().coin !== coin) setDraft(coin, {});
     setMsg(null);
     setReduce(false);
   }, [coin]);
+  // while the chart shows where this leverage would be liquidated, it follows the form (its size, a limit's price)
+  const liqNow = useRef<Omit<LiqPreview, 'until'> | null>(null);
+  useEffect(() => {
+    if (liqNow.current) followLiqPreview(liqNow.current);
+  });
+
   // a "placed" note fades; a refusal stays until the next try
   useEffect(() => {
     if (!msg || msg.bad) return;
@@ -64,6 +75,7 @@ export function PaperTicket({ coin, onPickCoin }: { coin: Coin; onPickCoin: (c: 
 
   const parts = pairParts(coin);
   if (parts) {
+    liqNow.current = null;
     return (
       <div className="pt-ticket">
         <div className="pt-pair">
@@ -129,11 +141,41 @@ export function PaperTicket({ coin, onPickCoin }: { coin: Coin; onPickCoin: (c: 
     if (err) return setMsg({ text: err, bad: true });
     // what it really got: the average price through the order book
     const fills = paper.get().acc.fills.slice(before).filter((f) => f.coin === coin && f.how === 'market');
-    const got = fills.length ? fills.reduce((n, f) => n + f.price * f.size, 0) / fills.reduce((n, f) => n + f.size, 0) : undefined;
-    setMsg({ text: got ? `${side === 'long' ? 'Bought' : 'Sold'} at ${fmtPrice(coin, got)}` : `${side === 'long' ? 'Buy' : 'Sell'} ${type} placed at ${fmtPrice(coin, typed)}`, bad: false });
-    setTp('');
-    setSl('');
+    const gotSize = fills.reduce((n, f) => n + f.size, 0);
+    const got = fills.length ? fills.reduce((n, f) => n + f.price * f.size, 0) / gotSize : undefined;
+    // (the price it got was worse than the one its size was worked out at: it was cut to what the balance covers there)
+    const cut = !reduce && gotSize < toStep(unit === 'usd' ? amt / at : amt, R.step) * (1 - 1e-9) ? `: ${fmtSize(gotSize)} ${name}, what the balance covers there` : '';
+    setMsg({ text: got ? `${side === 'long' ? 'Bought' : 'Sold'} at ${fmtPrice(coin, got)}${cut}` : `${side === 'long' ? 'Buy' : 'Sell'} ${type} placed at ${fmtPrice(coin, typed)}`, bad: false });
+    setDraft(coin, { tp: '', sl: '', tpLine: false, slLine: false, want: null });
   };
+
+  /** One of the two fields: typing in it, and clicking into it (which puts its line on the chart, see OrderDraft). */
+  const level = (which: 'tp' | 'sl') => ({
+    value: which === 'tp' ? tp : sl,
+    onChange: (e: { target: { value: string } }) => setDraft(coin, { [which]: e.target.value, [`${which}Line`]: true }),
+    onFocus: () => setDraft(coin, { [`${which}Line`]: true }),
+    // an empty one: the chart puts a first line a little way from the price, to drag from there
+    onPointerDown: () => {
+      if ((which === 'tp' ? tp : sl).trim()) return;
+      asked.current = which;
+      setDraft(coin, { [`${which}Line`]: true, want: which });
+    },
+    onClick: (e: { currentTarget: HTMLInputElement }) => {
+      if (asked.current !== which) return;
+      asked.current = null;
+      // (no chart is showing this market: nothing was put there, and nothing should be later)
+      if (orderDraft.get().want) setDraft(coin, { want: null });
+      // the price the chart put in is selected, so typing replaces it
+      else e.currentTarget.select();
+    },
+  });
+  // moving the leverage shows on the chart where it would be liquidated
+  const liqEntry = type === 'market' || !(typed > 0) ? undefined : typed;
+  const changeLeverage = (n: number) => {
+    setLeverage(n);
+    if (!reduce) previewLiq({ coin, lev: Math.min(MAX_LEVERAGE, Math.max(1, Math.round(n) || 1)), size, entry: liqEntry });
+  };
+  liqNow.current = reduce ? null : { coin, lev, size, entry: liqEntry };
 
   const liqOf = (side: Side) => {
     if (!(size > 0) || !px) return '—';
@@ -219,7 +261,7 @@ export function PaperTicket({ coin, onPickCoin }: { coin: Coin; onPickCoin: (c: 
         <label className="pt-field pt-lev">
           <span>Leverage</span>
           <div className="pt-lev-row">
-            <input type="range" min={0} max={LEVERS.length - 1} step={1} value={leverStop(lev)} onChange={(e) => setLeverage(LEVERS[+e.target.value])} aria-label="Leverage" aria-valuetext={`${lev}x`} />
+            <input type="range" min={0} max={LEVERS.length - 1} step={1} value={leverStop(lev)} onChange={(e) => changeLeverage(LEVERS[+e.target.value])} aria-label="Leverage" aria-valuetext={`${lev}x`} />
             <div className="pt-input pt-lev-num">
               <input
                 inputMode="numeric"
@@ -227,7 +269,7 @@ export function PaperTicket({ coin, onPickCoin }: { coin: Coin; onPickCoin: (c: 
                 onChange={(e) => {
                   setLevText(e.target.value);
                   const n = Math.round(+e.target.value);
-                  if (n >= 1 && n <= MAX_LEVERAGE) setLeverage(n);
+                  if (n >= 1 && n <= MAX_LEVERAGE) changeLeverage(n);
                 }}
                 onBlur={() => setLevText(String(lev))}
                 aria-label="Leverage, times"
@@ -241,19 +283,27 @@ export function PaperTicket({ coin, onPickCoin }: { coin: Coin; onPickCoin: (c: 
           <label className="pt-field">
             <span>Take profit</span>
             <div className="pt-input">
-              <input inputMode="decimal" value={tp} onChange={(e) => setTp(e.target.value)} placeholder="optional" disabled={reduce} aria-label="Take profit price" />
+              <input inputMode="decimal" {...level('tp')} placeholder="optional" disabled={reduce} aria-label="Take profit price" title="Click into it and its line appears on the chart: drag the line to set it, or type a price" />
             </div>
           </label>
           <label className="pt-field">
             <span>Stop loss</span>
             <div className="pt-input">
-              <input inputMode="decimal" value={sl} onChange={(e) => setSl(e.target.value)} placeholder="optional" disabled={reduce} aria-label="Stop loss price" />
+              <input inputMode="decimal" {...level('sl')} placeholder="optional" disabled={reduce} aria-label="Stop loss price" title="Click into it and its line appears on the chart: drag the line to set it, or type a price" />
             </div>
           </label>
         </div>
 
         <label className="pt-check" title="The order can only make your open position smaller or close it: it never opens a new one or turns it around">
-          <input type="checkbox" checked={reduce} onChange={(e) => setReduce(e.target.checked)} />
+          <input
+            type="checkbox"
+            checked={reduce}
+            onChange={(e) => {
+              setReduce(e.target.checked);
+              // (an order that only reduces sets no take profit or stop loss: their lines go)
+              if (e.target.checked) setDraft(coin, { tpLine: false, slLine: false, want: null, liq: null });
+            }}
+          />
           Reduce only
         </label>
       </div>
@@ -267,7 +317,7 @@ export function PaperTicket({ coin, onPickCoin }: { coin: Coin; onPickCoin: (c: 
             {size > 0 && unit === 'usd' && <i> · {fmtSize(size)} {name}</i>}
           </dd>
         </div>
-        <div title="What is set aside from your balance for this position: the most it can lose">
+        <div title="What is set aside from your balance for this position: the most it can lose. When the order fills at a worse price than the exchange's mark price, that difference is set aside too (exchanges call it the open loss), so the position starts with all of its room.">
           <dt>Cost</dt>
           <dd>
             {size > 0 && !reduce ? fmtMoney(cost) : '—'}

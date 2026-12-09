@@ -90,6 +90,58 @@ function saveSeen(force = false) {
   }
 }
 
+/* ---------------- the order form on the chart ---------------- */
+
+/** Where a position opened now would be liquidated: shown on the chart until `until`. */
+export interface LiqPreview {
+  coin: Coin;
+  lev: number;
+  /** in coins; 0: no size typed yet (a small position's liquidation price is shown) */
+  size: number;
+  /** a limit or stop order's own price; the live price when absent */
+  entry?: number;
+  until: number;
+}
+
+/**
+ * What the order form has on the chart while an order is being set up:
+ *  - `liq`: where a long and a short opened now would be liquidated, for a few seconds after the leverage
+ *    control was moved
+ *  - its take profit and stop loss as lines that can be dragged. They are the form's own two fields
+ *    (`tp`, `sl`, as typed): dragging a line changes the field and typing in the field moves the line.
+ *    A line is only there once its field was clicked into (`tpLine`, `slLine`); `want` asks the chart to
+ *    put a first one a little way from the price, where it can be picked up.
+ * It belongs to the market of the form that was touched last, and is not saved.
+ */
+export interface OrderDraft {
+  coin: Coin | null;
+  tp: string;
+  sl: string;
+  tpLine: boolean;
+  slLine: boolean;
+  want: 'tp' | 'sl' | null;
+  liq: LiqPreview | null;
+}
+const NO_DRAFT: OrderDraft = { coin: null, tp: '', sl: '', tpLine: false, slLine: false, want: null, liq: null };
+export const orderDraft = createStore<OrderDraft>(NO_DRAFT);
+/** Change the draft of this market's order form (another market's draft is dropped first). */
+export function setDraft(coin: Coin, patch: Partial<Omit<OrderDraft, 'coin'>>) {
+  orderDraft.set((s) => (s.coin === coin ? patch : { ...NO_DRAFT, coin, ...patch }));
+}
+const LIQ_PREVIEW_MS = 8000;
+/** The leverage control was moved: show on the chart where that leverage would be liquidated, for a few seconds. */
+export const previewLiq = (p: Omit<LiqPreview, 'until'>) => setDraft(p.coin, { liq: { ...p, until: Date.now() + LIQ_PREVIEW_MS } });
+/** The form changed while that preview is up: it follows, without staying any longer. */
+export function followLiqPreview(p: Omit<LiqPreview, 'until'>) {
+  const cur = orderDraft.get();
+  if (cur.coin === p.coin && cur.liq && cur.liq.until > Date.now() && (cur.liq.lev !== p.lev || cur.liq.size !== p.size || cur.liq.entry !== p.entry)) orderDraft.set({ liq: { ...p, until: cur.liq.until } });
+}
+/** Show a preview that was made since `since` for its few seconds again (the phone's order form was covering the chart). */
+export function keepLiqPreview(coin: Coin, since: number) {
+  const l = orderDraft.get().liq;
+  if (orderDraft.get().coin === coin && l && l.until - LIQ_PREVIEW_MS >= since) orderDraft.set({ liq: { ...l, until: Date.now() + LIQ_PREVIEW_MS } });
+}
+
 /* ---------------- what happened, for the screens ---------------- */
 
 const listeners = new Set<(e: PaperEvent) => void>();
@@ -234,7 +286,7 @@ function tick() {
     }
     const mark = markOf(coin);
     // (a market seen for the first time starts from the price of now: only what that price is already through goes off)
-    const r = core.advance(acc, coin, s?.px ?? px, px, now, false, mark ? 'orders' : 'all');
+    const r = core.advance(acc, coin, s?.px ?? px, px, now, false, mark ? 'orders' : 'all', mark);
     acc = r.acc;
     events.push(...r.events);
     if (mark) {
@@ -441,7 +493,7 @@ export async function placeOrder(req: OrderRequest): Promise<string | null> {
   const atOnce = req.type === 'market' || (req.type === 'limit' && last != null && req.price != null && (req.side === 'long' ? req.price >= last : req.price <= last));
   const take = atOnce ? await bookFill(req.coin, req.side, req.size) : undefined;
   const part = take != null && take.size < req.size * (1 - 1e-9);
-  const err = act(req.coin, (acc, now) => core.place(acc, part ? { ...req, size: take.size } : req, now, Date.now(), take?.price));
+  const err = act(req.coin, (acc, now) => core.place(acc, part ? { ...req, size: take.size } : req, now, Date.now(), take?.price, markOf(req.coin)));
   return err ?? (part ? partly(req.coin, take, req.size) : null);
 }
 export async function closePosition(coin: Coin, share = 1): Promise<string | null> {

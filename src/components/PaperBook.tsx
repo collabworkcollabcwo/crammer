@@ -207,7 +207,7 @@ function PositionRow({ p, onCoin }: { p: Position; onCoin: (c: Coin) => void }) 
             {p.side === 'long' ? 'Long' : 'Short'} {leverageOf(p).toFixed(leverageOf(p) < 10 ? 1 : 0).replace(/\.0$/, '')}x
           </i>
         </span>
-        <span className="r" data-k="Size" title={`Cost (margin): ${fmtMoney(p.margin)}${funded ? ` · funding ${funded > 0 ? 'paid' : 'received'} so far: ${fmtMoney(Math.abs(funded))}` : ''}`}>
+        <span className="r" data-k="Size" title={`Set aside for it (margin, with its open loss): ${fmtMoney(p.margin)}${funded ? ` · funding ${funded > 0 ? 'paid' : 'received'} so far: ${fmtMoney(Math.abs(funded))}` : ''}`}>
           {fmtSize(p.size)}
           <small>{fmtMoney(p.size * (px ?? p.entry))}</small>
         </span>

@@ -283,10 +283,24 @@ interface Exec {
   tp?: number;
   sl?: number;
   reduceOnly?: boolean;
+  /** the price its size was worked out at (the one showing when it was sent, an order's own): see `execute` */
+  sizedAt?: number;
 }
 
-/** Buy or sell this much at this price: first against an opposite position, the rest opens or adds. */
-function execute(acc0: Account, r: Exec, price: number, how: How, ts: number): Result {
+/**
+ * Buy or sell this much at this price: first against an opposite position, the rest opens or adds.
+ *
+ * `ref`: the price the market is measured by at this moment (its mark price; the traded price where it has
+ * none). A position that opens at a worse price than that starts with a loss, the "open loss", and
+ * exchanges make the order pay for it on top of the margin (Binance: cost = initial margin + open loss,
+ * open loss = size × how far the order's price is on the wrong side of the mark price), because otherwise
+ * a position with high leverage would be liquidated the moment it opens. So it is here: the open loss is
+ * set aside with the margin, and the position starts with all of its room, measured from `ref`.
+ *
+ * An order that the balance covered at the price it was sized at, but not at the price it got (the order
+ * book gave a worse one, or there is an open loss to set aside), is cut to what the balance covers.
+ */
+function execute(acc0: Account, r: Exec, price: number, how: How, ts: number, ref?: number): Result {
   let acc = acc0;
   const events: PaperEvent[] = [];
   const rate = feeRate(acc, how, r.coin);
@@ -313,18 +327,23 @@ function execute(acc0: Account, r: Exec, price: number, how: How, ts: number): R
   }
   let error: string | undefined;
   if (left > 0) {
+    const free = available(acc);
+    // what one coin of it needs: its margin, its fee, and its open loss
+    const lossPer = ok(ref) ? Math.max(0, (price - ref) * dirOf(r.side)) : 0;
+    const per = price * (1 / r.leverage + rate) + lossPer;
+    if (left * per > free * (1 + 1e-9) && ok(r.sizedAt) && left * r.sizedAt * (1 / r.leverage + rate) <= free * (1 + 1e-9)) left = toStep((free / per) * (1 - 1e-12), rules(r.coin).step);
     const value = left * price;
     const margin = value / r.leverage;
     const fee = value * rate;
-    const free = available(acc);
-    if (margin + fee > free * (1 + 1e-9)) {
-      error = events.length ? 'The position was closed, but there is not enough balance to open the other side.' : `Not enough balance: this needs ${money(margin + fee)} USDT and ${money(free)} is available.`;
+    const openLoss = left * lossPer;
+    if (!(left > 0) || margin + openLoss + fee > free * (1 + 1e-9)) {
+      error = events.length ? 'The position was closed, but there is not enough balance to open the other side.' : `Not enough balance: this needs ${money(margin + openLoss + fee)} USDT and ${money(free)} is available.`;
     } else {
       const cur = acc.positions[r.coin];
       const next: Position = cur
         ? // (the leverage of the two together: their value over what was set aside for them)
-          { ...cur, size: cur.size + left, entry: (cur.entry * cur.size + price * left) / (cur.size + left), margin: cur.margin + margin, lev: (cur.entry * cur.size + value) / (initialMargin(cur) + margin), tp: r.tp ?? cur.tp, sl: r.sl ?? cur.sl }
-        : { coin: r.coin, side: r.side, size: left, entry: price, margin, lev: r.leverage, tp: r.tp, sl: r.sl, openedAt: ts };
+          { ...cur, size: cur.size + left, entry: (cur.entry * cur.size + price * left) / (cur.size + left), margin: cur.margin + margin + openLoss, lev: (cur.entry * cur.size + value) / (initialMargin(cur) + margin), tp: r.tp ?? cur.tp, sl: r.sl ?? cur.sl }
+        : { coin: r.coin, side: r.side, size: left, entry: price, margin: margin + openLoss, lev: r.leverage, tp: r.tp, sl: r.sl, openedAt: ts };
       const rec = record({ ...acc, positions: { ...acc.positions, [r.coin]: next }, balance: acc.balance - fee }, { ts, coin: r.coin, side: r.side, how, price, size: left, fee, effect: cur ? 'add' : 'open' });
       acc = rec.acc;
       events.push({ kind: 'fill', fill: rec.fill });
@@ -404,9 +423,10 @@ export function bookTake(levels: [number, number][], size: number, band = Infini
 
 /**
  * Place an order. `last` is the market's price right now. `fill`: what an order that trades at once gets
- * per coin (from the exchange's order book, see bookTake); the price right now when not given.
+ * per coin (from the exchange's order book, see bookTake); the price right now when not given. `mark`: the
+ * market's mark price right now, where it has one (what a position that opens is measured by, see execute).
  */
-export function place(acc: Account, req0: OrderRequest, last: number, ts: number, fill?: number): Result {
+export function place(acc: Account, req0: OrderRequest, last: number, ts: number, fill?: number, mark?: number): Result {
   const fail = (error: string): Result => ({ acc, events: [], error });
   if (!ok(last)) return fail('There is no live price for this market yet.');
   if (!ok(req0.size)) return fail('Enter a size.');
@@ -446,7 +466,7 @@ export function place(acc: Account, req0: OrderRequest, last: number, ts: number
   // (a limit order that trades at once never gets worse than its own price)
   let at = ok(fill) ? fill : last;
   if (req.type === 'limit' && ok(req.price)) at = buy ? Math.min(at, req.price) : Math.max(at, req.price);
-  const r = execute(acc, { coin: req.coin, side: req.side, size: req.size, leverage: req.leverage, tp, sl, reduceOnly: req.reduceOnly }, at, 'market', ts);
+  const r = execute(acc, { coin: req.coin, side: req.side, size: req.size, leverage: req.leverage, tp, sl, reduceOnly: req.reduceOnly, sizedAt: last }, at, 'market', ts, ok(mark) ? mark : last);
   return r.events.length ? r : { ...r, acc };
 }
 
@@ -560,11 +580,11 @@ export const hasTriggers = (acc: Account, coin: string) => !!acc.positions[coin]
 /** Every market with a position or a waiting order. */
 export const activeCoins = (acc: Account) => [...new Set([...Object.keys(acc.positions), ...acc.orders.map((o) => o.coin)])];
 
-function fire(acc: Account, coin: string, t: Trigger, price: number, ts: number): Result {
+function fire(acc: Account, coin: string, t: Trigger, price: number, ts: number, ref?: number): Result {
   if (t.kind === 'order') {
     const o = t.order!;
     const without = { ...acc, orders: acc.orders.filter((x) => x.id !== o.id) };
-    const r = execute(without, { coin, side: o.side, size: o.size, leverage: o.leverage, tp: o.tp, sl: o.sl, reduceOnly: o.reduceOnly }, price, o.type, ts);
+    const r = execute(without, { coin, side: o.side, size: o.size, leverage: o.leverage, tp: o.tp, sl: o.sl, reduceOnly: o.reduceOnly, sizedAt: o.price }, price, o.type, ts, ref);
     if (!r.error) return r;
     // it could not fill (the balance went elsewhere since it was placed): the order is gone either way
     if (!r.events.some((e) => e.kind === 'fill')) {
@@ -600,8 +620,11 @@ function fire(acc: Account, coin: string, t: Trigger, price: number, ts: number)
  * everything it passed happens at `to`.
  *
  * `what`: see What (the traded price of a market that has a mark price only moves its orders along).
+ *
+ * `mark`: the market's mark price right now, where it has one: what a position opened by an order that
+ * fills on this move is measured by (see execute).
  */
-export function advance(acc0: Account, coin: string, from: number, to: number, ts: number, jump = false, what: What = 'all'): Result {
+export function advance(acc0: Account, coin: string, from: number, to: number, ts: number, jump = false, what: What = 'all', mark?: number): Result {
   let acc = acc0;
   const events: PaperEvent[] = [];
   if (!ok(from) || !ok(to)) return { acc, events };
@@ -618,7 +641,7 @@ export function advance(acc0: Account, coin: string, from: number, to: number, t
       if (!hit) break;
       p = jump ? to : hit.level;
     }
-    const r = fire(acc, coin, hit, p, ts);
+    const r = fire(acc, coin, hit, p, ts, mark);
     acc = r.acc;
     events.push(...r.events);
   }

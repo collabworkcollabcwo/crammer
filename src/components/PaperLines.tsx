@@ -2,19 +2,23 @@ import { IconX } from '@tabler/icons-react';
 import { LineStyle, type IChartApi, type IPriceLine, type ISeriesApi } from 'lightweight-charts';
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { dirClass, fmtPrice } from '../lib/format';
+import { dirClass, fmtPct, fmtPrice } from '../lib/format';
 import { useTicker } from '../lib/market';
-import { cancelOrder, closePosition, fmtMoney, fmtSize, moveOrder, setTpSl, usePaper } from '../lib/paper';
-import { dirOf, liqPrice, unrealised } from '../lib/paperCore';
+import { cancelOrder, closePosition, fmtMoney, fmtSize, moveOrder, orderDraft, setDraft, setTpSl, usePaper } from '../lib/paper';
+import { dirOf, liqPrice, rules, unrealised, type Side } from '../lib/paperCore';
+import { useStore } from '../lib/store';
 import { DOWN, UP } from '../lib/theme';
 import { plainName, type Coin } from '../lib/symbols';
-import { plainPrice } from './PaperTicket';
+import { num, plainPrice } from './PaperTicket';
 
 const WARN = '#f5b041';
 
 interface Line {
   key: string;
-  kind: 'pos' | 'tp' | 'sl' | 'liq' | 'order';
+  /** 'draft': the order form's take profit or stop loss, not an order yet. 'preview': where the form's leverage would be liquidated. */
+  kind: 'pos' | 'tp' | 'sl' | 'liq' | 'order' | 'draft' | 'preview';
+  /** a draft: which of the two; a preview: for which side */
+  which?: 'tp' | 'sl' | Side;
   price: number;
   color: string;
   style: LineStyle;
@@ -26,6 +30,10 @@ interface Line {
  * Paper trading on a chart: a line for the open position's entry, its take profit, its stop loss and its
  * liquidation price, and one for every waiting order, each with a tag that says what it is. Take profit,
  * stop loss and orders are moved by dragging their tag up or down; ✕ removes them (on the position: closes it).
+ *
+ * The order form puts its own here too (see OrderDraft in lib/paper.ts): the take profit and stop loss of
+ * the order being set up, as lines to drag once their field was clicked into, and where its leverage would
+ * be liquidated, for a few seconds after the leverage control was moved.
  */
 export function PaperLines({
   chart,
@@ -47,6 +55,21 @@ export function PaperLines({
   const allOrders = usePaper((s) => s.acc.orders);
   const orders = useMemo(() => allOrders.filter((o) => o.coin === coin), [allOrders, coin]);
   const last = useTicker(coin)?.last;
+  const formLev = usePaper((s) => s.leverage);
+  const draftAll = useStore(orderDraft, (s) => s);
+  const draft = draftAll.coin === coin ? draftAll : null;
+  // the liquidation preview goes by itself when its time is up
+  const [, expire] = useState(0);
+  const liqShow = draft?.liq && draft.liq.until > Date.now() ? draft.liq : null;
+  useEffect(() => {
+    if (!liqShow) return;
+    const timer = setTimeout(() => expire((n) => n + 1), Math.max(0, liqShow.until - Date.now()) + 30);
+    return () => clearTimeout(timer);
+  }, [liqShow]);
+  const draftTp = draft?.tpLine ? num(draft.tp) : NaN;
+  const draftSl = draft?.slLine ? num(draft.sl) : NaN;
+  // (only a preview follows the live price: nothing else here has to be worked out again on every trade)
+  const liqEntry = liqShow ? (liqShow.entry ?? last) : undefined;
   const [drag, setDrag] = useState<{ key: string; price: number } | null>(null);
   const dragRef = useRef<{ key: string; id: number; y0: number; moved: boolean; price: number } | null>(null);
   const name = plainName(coin);
@@ -62,8 +85,48 @@ export function PaperLines({
       if (liq > 0) out.push({ key: 'liq', kind: 'liq', price: liq, color: WARN, style: LineStyle.Dotted });
     }
     for (const o of orders) out.push({ key: o.id, kind: 'order', price: o.price, color: o.side === 'long' ? UP : DOWN, style: LineStyle.LargeDashed, move: (p) => moveOrder(o.id, p) });
+    // the order form's own: dragging one writes the price into its field
+    const field = (which: 'tp' | 'sl') => (p: number) => (setDraft(coin, { [which]: plainPrice(coin, p) }), null);
+    if (draftTp > 0) out.push({ key: 'new-tp', kind: 'draft', which: 'tp', price: draftTp, color: UP, style: LineStyle.Dashed, move: field('tp') });
+    if (draftSl > 0) out.push({ key: 'new-sl', kind: 'draft', which: 'sl', price: draftSl, color: DOWN, style: LineStyle.Dashed, move: field('sl') });
+    if (liqShow && liqEntry) {
+      // (no size typed yet: a small position's, the first step of the exchange's table)
+      const size = liqShow.size > 0 ? liqShow.size : rules(coin).step || 1 / liqEntry;
+      for (const side of ['long', 'short'] as const) {
+        const v = liqPrice({ coin, side, size, entry: liqEntry, margin: (size * liqEntry) / liqShow.lev, lev: liqShow.lev });
+        if (v > 0) out.push({ key: `liq-${side}`, kind: 'preview', which: side, price: v, color: WARN, style: LineStyle.SparseDotted });
+      }
+    }
     return out;
-  }, [pos, orders, coin]);
+  }, [pos, orders, coin, draftTp, draftSl, liqShow, liqEntry]);
+
+  // the form asked for a first take profit or stop loss line: a little way from the price, where it can be picked up
+  const want = draft?.want ?? null;
+  useEffect(() => {
+    if (!want || !last || !draft) return;
+    let span = last * 0.03;
+    try {
+      const r = series.priceScale().getVisibleRange();
+      if (r) span = Math.abs(r.to - r.from);
+    } catch {
+      /* the chart is being taken down: a plain distance */
+    }
+    // a long's take profit is above the price and its stop loss below; a short's the other way round
+    // (a short when the other of the two already says so, or when a short is open here)
+    const other = num(want === 'tp' ? draft.sl : draft.tp);
+    const short = other > 0 ? (want === 'tp' ? other > last : other < last) : pos?.side === 'short';
+    const away = (want === 'tp' ? 1 : -1) * (short ? -1 : 1);
+    let price = last + away * span * 0.12;
+    if (want === 'sl') {
+      // never beyond where the form's leverage would be liquidated: there it could not do anything
+      const size = rules(coin).step || 1 / last;
+      const liq = liqPrice({ coin, side: short ? 'short' : 'long', size, entry: last, margin: (size * last) / formLev, lev: formLev });
+      if (liq > 0 && (short ? price >= liq : price <= liq)) price = (last + liq) / 2;
+    }
+    setDraft(coin, { [want]: plainPrice(coin, price), want: null });
+    // (only when asked: the price moving on must not move a line that is already there)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [want, last != null]);
 
   /* ---- the lines themselves: the chart's own price lines, so they scale and scroll with it ---- */
   const made = useRef(new Map<string, IPriceLine>());
@@ -165,6 +228,9 @@ export function PaperLines({
     if (p == null || !(p > 0)) return;
     d.price = +plainPrice(coin, p);
     setDrag({ key: d.key, price: d.price });
+    // (the order form's own lines: its field shows the price while the line is moving)
+    const l = lines.find((x) => x.key === d.key);
+    if (l?.kind === 'draft') l.move?.(d.price);
   };
   const onUp = (l: Line) => (e: ReactPointerEvent<HTMLDivElement>) => {
     const d = dragRef.current;
@@ -214,12 +280,13 @@ export function PaperLines({
               else tagEls.current.delete(l.key);
             }}
             className={`pl-tag pl-${l.kind} ${l.move ? 'movable' : ''} ${moving ? 'moving' : ''}`}
+            data-which={l.which}
             style={{ borderColor: l.color, visibility: 'hidden' }}
             onPointerDown={onDown(l)}
             onPointerMove={onMove}
             onPointerUp={onUp(l)}
             onPointerCancel={onCancel}
-            title={l.move ? 'Drag up or down to move it' : undefined}
+            title={l.kind === 'preview' ? `Where a ${l.which} opened now at this leverage would be liquidated (nothing is open: this goes away by itself)` : l.kind === 'draft' ? 'The order form’s: drag up or down to set it' : l.move ? 'Drag up or down to move it' : undefined}
           >
             {l.kind === 'pos' && pos && (
               <>
@@ -269,6 +336,32 @@ export function PaperLines({
               </>
             )}
             {l.kind === 'liq' && <b style={{ background: l.color }}>LIQ</b>}
+            {l.kind === 'preview' && liqShow && (
+              <>
+                <b style={{ background: l.color }}>LIQ</b>
+                <span>
+                  {l.which} {liqShow.lev}x
+                </span>
+              </>
+            )}
+            {l.kind === 'draft' && (l.which === 'tp' || l.which === 'sl') && (
+              <>
+                <b style={{ background: l.color }}>{l.which === 'tp' ? 'TP' : 'SL'}</b>
+                <span>
+                  <i className="pl-size">new order · </i>
+                  {last ? fmtPct((at(l) / last - 1) * 100) : ''}
+                </span>
+                {moving && <span className="pl-px">{fmtPrice(coin, at(l))}</span>}
+                <button
+                  className="pl-x"
+                  onClick={() => setDraft(coin, { [l.which as 'tp' | 'sl']: '', [`${l.which}Line`]: false })}
+                  title={`Take the ${l.which === 'tp' ? 'take profit' : 'stop loss'} off the order form`}
+                  aria-label={`Remove the ${l.which === 'tp' ? 'take profit' : 'stop loss'} from the order form`}
+                >
+                  <IconX size={11} stroke={2.5} />
+                </button>
+              </>
+            )}
             {order && (
               <>
                 <b style={{ background: l.color }}>
