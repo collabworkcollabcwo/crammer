@@ -19,6 +19,7 @@ import { CopyCA } from '../components/CopyCA';
 import { Chips, CoinSheet, Pct, Star, tap } from './shared';
 import { PaperAccount, PaperBook } from '../components/PaperBook';
 import { PaperLines } from '../components/PaperLines';
+import { PaperMarks } from '../components/PaperMarks';
 import { PaperTicket } from '../components/PaperTicket';
 import { keepLiqPreview, usePaper } from '../lib/paper';
 import { mToast } from './toast';
@@ -636,6 +637,7 @@ export function MChart({ coin, onCoin }: { coin: Coin; onCoin: (c: Coin) => void
       <div className="m-chart" style={{ '--panes': specs.filter((x) => IND_DEFS[x.type].pane).length } as CSSProperties}>
         <div ref={el} className="m-chart-el" />
         {made && !isPair(coin) && <PaperLines chart={made.chart} series={made.candles} host={made.host} coin={coin} onError={mToast} tagH={28} />}
+        {made && !isPair(coin) && <PaperMarks series={made.candles} coin={coin} interval={interval} />}
         {lg && (
           <div className="chart-legend">
             <div className="lg-row">

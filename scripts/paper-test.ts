@@ -10,20 +10,25 @@ import {
   bookTake,
   cancelOrder,
   closePosition,
+  crossWallet,
+  deepen,
   DEFAULT_RULES,
   equity,
   exchangeMaxLeverage,
   initialMargin,
   leverageOf,
   liqPrice,
+  liqPriceNew,
   maintenance,
   MAX_LEVERAGE,
   maxValue,
   moveOrder,
   newAccount,
+  openPnl,
   place,
   replay,
   reviveAccount,
+  setPrices,
   setRules,
   setTpSl,
   shareSize,
@@ -566,12 +571,20 @@ const meets = (p: Position) => {
   check('less than the best offer: the best price', bookTake(asks, 0.5), { size: 0.5, price: 100 });
   check('two levels: the average of what was taken', bookPrice(asks, 2), 100.5);
   check('the whole book', bookPrice(asks, 8), 812 / 8);
-  check('more than the book shows: on as deep as it is shown', bookTake(asks, 10), { size: 10, price: (812 + 2 * 102.25) / 10 });
+  // (past the last level: as much per step of price as the far half of what is shown, here 5 between 101 and 102)
+  check('more than the book shows: on as deep as its far half', bookTake(asks, 10), { size: 10, price: (812 + 2 * 102.2) / 10 });
   check('a sale goes down the bids', bookPrice(bids, 3), (197 + 97.75) / 3);
   check('an empty book: nothing', bookTake([], 1), undefined);
   // the exchange stops a market order a set distance from the best price and cancels what is left
   check('1% from the best price: only the levels within it', bookTake(asks, 8, 0.01), { size: 3, price: 302 / 3 });
-  check('a book that ends before the 5% band: on as deep as shown, up to the band, the rest unfilled', [+(bookTake(asks, 100, 0.05)?.size ?? 0).toFixed(6), +(bookTake(asks, 100, 0.05)?.price ?? 0).toFixed(6)], [20, +((812 + 12 * 103.5) / 20).toFixed(6)]);
+  check('a book that ends before the 5% band: on as deep as shown, up to the band, the rest unfilled', [+(bookTake(asks, 100, 0.05)?.size ?? 0).toFixed(6), +(bookTake(asks, 100, 0.05)?.price ?? 0).toFixed(6)], [23, +((812 + 15 * 103.5) / 23).toFixed(6)]);
+  // a book that is thin at the price and thick further out is carried on at the thick part's depth, not the average
+  const thin: [number, number][] = [[100, 1], [101, 1], [102, 1], [103, 9], [104, 9]];
+  check('thin at the price, thick behind: the far half counts (9 a step, not 5)', bookTake(thin, 30), { size: 30, price: (100 + 101 + 102 + 9 * 103 + 9 * 104 + 9 * 104.5) / 30 });
+  // a finer book carried on with a wider one (Hyperliquid shows 20 levels at a time)
+  check('a wider book adds what lies beyond the finer one: asks', deepen([[100, 1], [101, 2]], [[100, 1], [110, 6], [120, 4]], false), [[100, 1], [101, 2], [105.5, 4], [115, 4]]);
+  check('…and bids', deepen([[99, 1], [98, 2]], [[90, 5], [80, 3]], true), [[99, 1], [98, 2], [94, 2], [85, 3]]);
+  check('a wider book that shows nothing more adds nothing', deepen([[100, 1], [101, 2]], [[100, 1], [110, 2]], false), [[100, 1], [101, 2]]);
   check('a sale stops at the band below', bookTake(bids, 5, 0.005), { size: 1, price: 99 });
   check('within the band nothing changes', bookTake(asks, 2, 0.05), { size: 2, price: 100.5 });
   const a = must(place({ ...newAccount(), fees: false }, { coin: 'BTC', side: 'long', type: 'market', size: 2, leverage: 10 }, 99.5, T, bookPrice(asks, 2)));
@@ -752,6 +765,171 @@ const meets = (p: Position) => {
   const got = advance(lim, 'BNB', last, 98_900, T + 2, false, 'orders', 98_990);
   check('a limit for the whole balance fills when the mark price is below it', got.acc.positions.BNB != null && !got.events.some((e) => e.kind === 'cancelled'), true);
   check('and what it needs fits the wallet', usedMargin(got.acc) <= got.acc.balance * (1 + 1e-9), true);
+}
+
+{
+  // 29. cross margin: the whole balance stands behind the position
+  const now: Record<string, number> = {};
+  setPrices((c) => now[c]);
+  now.BNB = 100_000;
+  const a = must(place(newAccount(), { coin: 'BNB', side: 'long', type: 'market', size: 5, leverage: 100, cross: true }, 100_000, T));
+  const p = a.positions.BNB;
+  check('cross: the position is one', p.cross, true);
+  check('cross: it takes its value ÷ leverage from the free balance', p.margin, 5_000);
+  check('cross: what is free after it', available(a), 10_000 - 250 - 5_000);
+  // Binance's formula with the wallet in place of the position's own margin: (value − wallet − cum) / (size × (1 − rate))
+  const liq = liqPrice(p, a);
+  check('cross: its liquidation price is worked out from the whole balance', liq, (500_000 - 9_750 - 300) / (5 * 0.995));
+  check('cross: isolated, the same position would go much sooner', liqPrice({ ...p, cross: undefined }), (500_000 - 5_000 - 300) / (5 * 0.995));
+  check('cross: at that price the balance with its loss is exactly what it has to keep', near(a.balance + unrealised(p, liq), maintenance(p, liq), 1e-9), true);
+  check('cross: the order form’s estimate is that same price', liqPriceNew(newAccount(), { coin: 'BNB', side: 'long', size: 5, entry: 100_000, lev: 100, cross: true }, 250), liq);
+  check('…and for isolated the form’s estimate is the isolated price', liqPriceNew(newAccount(), { coin: 'BNB', side: 'long', size: 5, entry: 100_000, lev: 100 }, 250), (500_000 - 5_000 - 300) / (5 * 0.995));
+  const small = must(place(newAccount(), { coin: 'BNB', side: 'long', type: 'market', size: 0.05, leverage: 100, cross: true }, 100_000, T));
+  check('cross: a long worth less than the balance cannot be liquidated', liqPrice(small.positions.BNB, small), 0);
+  const sh = must(place(newAccount(), { coin: 'BNB', side: 'short', type: 'market', size: 5, leverage: 100, cross: true }, 100_000, T));
+  check('cross: a short’s is above, as far away', liqPrice(sh.positions.BNB, sh), (500_000 + 9_750 + 300) / (5 * 1.005));
+
+  now.BNB = 98_600;
+  check('cross: it can lose more than its own margin', openPnl(p, 98_600), -7_000);
+  check('cross: the account is worth the balance with all of that loss', equity(a, (c) => now[c]), 2_750);
+  check('cross: the loss counts against what is free', available(a), 0);
+  now.BNB = 101_000;
+  check('cross: profit counts towards what is free', available(a), 9_750 - 5_000 + 5_000);
+  const closed = must(closePosition(a, 'BNB', 98_600, T + 3));
+  check('cross: closing with a loss bigger than its margin takes all of that loss', closed.fills[1].pnl, -7_000);
+  check('…from the balance', closed.balance, 9_750 - 7_000 - 5 * 98_600 * 0.0005);
+  conserved('cross, closed at a loss', closed);
+
+  now.BNB = 100_000;
+  check('cross: still open just above its liquidation price', advance(a, 'BNB', 100_000, liq + 1, T + 1).acc.positions.BNB != null, true);
+  const gone = advance(a, 'BNB', 100_000, liq - 1, T + 2);
+  check('cross: liquidated when the price gets there', gone.acc.positions.BNB, undefined);
+  check('cross: at that price', [gone.acc.fills[1].how, gone.acc.fills[1].price], ['liq', liq]);
+  check('cross: and the balance is gone (Binance’s fee is more than what was left)', gone.acc.balance, 0);
+  conserved('cross liquidation', gone.acc);
+
+  // an isolated position next to it keeps its own money
+  now.DOGE = 0.5;
+  let b = must(place(newAccount(), { coin: 'DOGE', side: 'long', type: 'market', size: 4_000, leverage: 10 }, 0.5, T));
+  b = must(place(b, { coin: 'BNB', side: 'long', type: 'market', size: 5, leverage: 100, cross: true }, 100_000, T));
+  check('next to an isolated position: the cross balance is the wallet without that one’s margin', crossWallet(b), 10_000 - 1 - 250 - 200);
+  const liqB = liqPrice(b.positions.BNB, b);
+  check('…and that is what the cross liquidation price is worked out from', liqB, (500_000 - 9_549 - 300) / (5 * 0.995));
+  const afterB = advance(b, 'BNB', 100_000, liqB - 1, T + 1).acc;
+  check('a cross liquidation leaves the isolated position open', afterB.positions.DOGE != null && afterB.positions.BNB == null, true);
+  check('…with its margin still in the wallet', afterB.balance, 200);
+  conserved('cross liquidation next to isolated', afterB);
+
+  // two cross positions stand behind each other
+  now.BNB = 100_000;
+  now.BYB = 2_000;
+  let c = must(place(newAccount(), { coin: 'BNB', side: 'long', type: 'market', size: 2, leverage: 100, cross: true }, 100_000, T));
+  c = must(place(c, { coin: 'BYB', side: 'short', type: 'market', size: 50, leverage: 50, cross: true }, 2_000, T));
+  const wallet = 10_000 - 100 - 55;
+  check('two cross positions: one’s liquidation price counts what the other has to keep', liqPrice(c.positions.BNB, c), (200_000 - (wallet - 500)) / (2 * 0.996));
+  now.BYB = 2_100;
+  check('…and the other’s loss brings it closer', liqPrice(c.positions.BNB, c), (200_000 - (wallet - 5_000 - 525)) / (2 * 0.996));
+  now.BYB = 2_000;
+  const lb = liqPrice(c.positions.BYB, c);
+  check('the short’s own: the balance minus what the long has to keep', lb, (100_000 + wallet - 800) / (50 * 1.005));
+  const both = advance(c, 'BYB', 2_000, lb + 1, T + 5);
+  check('one market running there closes every cross position', Object.keys(both.acc.positions).length, 0);
+  check('…the one that set it off first, the other at its price right now', both.acc.fills.slice(-2).map((f) => `${f.coin} ${f.how} ${f.price}`), [`BYB liq ${lb}`, 'BNB liq 100000']);
+  check('…and nothing is left', both.acc.balance, 0);
+  conserved('two cross positions liquidated', both.acc);
+  // the price jumping far past: the cross balance is all that can be lost
+  const jumped = advance(c, 'BYB', 2_000, 3_000, T + 5, true).acc;
+  check('a jump past the liquidation price cannot lose more than the balance', jumped.balance, 0);
+  conserved('cross liquidation after a jump', jumped);
+
+  // what a cross liquidation costs follows the exchange, as an isolated one does
+  now.HYP = 1_000;
+  const h = must(place(newAccount(), { coin: 'HYP', side: 'long', type: 'market', size: 100, leverage: 20, cross: true }, 1_000, T));
+  const lh = liqPrice(h.positions.HYP, h);
+  check('Hyperliquid cross: liquidation price', lh, (100_000 - 9_955) / (100 * 0.99));
+  check('Hyperliquid cross: what is left after its fee comes back', advance(h, 'HYP', 1_000, lh - 0.01, T + 1).acc.balance, 100 * lh * 0.01 - 100 * lh * 0.00045);
+
+  // waiting cross orders go with a cross liquidation; an isolated one stays
+  let w = must(place(a, { coin: 'BNB', side: 'long', type: 'limit', price: 90_000, size: 0.01, leverage: 100, cross: true }, 100_000, T));
+  w = must(place(w, { coin: 'DOGE', side: 'long', type: 'limit', price: 0.4, size: 100, leverage: 10 }, 0.5, T));
+  const wl = advance(w, 'BNB', 100_000, liq - 1, T + 2);
+  check('a cross liquidation cancels the waiting cross order, not the isolated one', wl.acc.orders.map((o) => o.coin), ['DOGE']);
+  check('…and says so', wl.events.filter((e) => e.kind === 'cancelled').length, 1);
+  // a waiting cross order opens a cross position
+  now.BYB = 2_000;
+  const wo = advance(must(place(newAccount(), { coin: 'BYB', side: 'long', type: 'limit', price: 1_900, size: 1, leverage: 10, cross: true }, 2_000, T)), 'BYB', 2_000, 1_890, T + 1).acc;
+  check('a waiting cross order opens a cross position', wo.positions.BYB.cross, true);
+
+  // a market keeps the mode of the position open in it
+  const add = must(place(a, { coin: 'BNB', side: 'long', type: 'market', size: 0.1, leverage: 100 }, 100_000, T + 1)).positions.BNB;
+  check('an isolated order into a cross position adds to it as cross', [add.cross, add.margin], [true, 5_100]);
+  const iso = must(place(newAccount(), { coin: 'BNB', side: 'long', type: 'market', size: 0.1, leverage: 100 }, 100_000, T));
+  check('a cross order into an isolated position stays isolated', must(place(iso, { coin: 'BNB', side: 'long', type: 'market', size: 0.1, leverage: 100, cross: true }, 100_000, T + 1)).positions.BNB.cross, undefined);
+
+  // the open loss: the order has to be able to pay for it, but it is not set aside
+  const ol = must(place(newAccount(), { coin: 'BNB', side: 'long', type: 'market', size: 0.5, leverage: 1000, cross: true }, 100_020, T, 100_060, 100_000)).positions.BNB;
+  check('cross: the open loss is not added to its margin', ol.margin, (0.5 * 100_060) / 1000);
+  now.BNB = 99_990;
+  const size = (maxValue(START_BALANCE, 1000, 0.0005) * 0.9995) / 100_000;
+  const full = place(newAccount(), { coin: 'BNB', side: 'long', type: 'market', size, leverage: 1000, cross: true }, 100_000, T, 100_080, 99_990);
+  check('cross: 100% of the balance at 1000x, filled 0.08% higher: no refusal', full.error, undefined);
+  check('…cut to what the balance covers there', full.acc.positions.BNB.size, toStep(START_BALANCE / (100_080 * (1 / 1000 + 0.0005) + 90), 0.001));
+  check('…nothing is left free', available(full.acc) < 1, true);
+  check('…and it is not liquidated at the mark price it opened at', advance(full.acc, 'BNB', 99_990, 99_990, T + 1, false, 'liq').acc.positions.BNB != null, true);
+  now.BNB = 100_000;
+
+  // funding comes out of the cross balance, the position's margin stays what it is
+  const f = must(applyFunding(a, 'BNB', 0.0001, 100_000, T + 10));
+  check('cross funding: paid from the balance', f.balance, 9_750 - 50);
+  check('cross funding: the margin stays', f.positions.BNB.margin, 5_000);
+  check('a saved cross position comes back as one', reviveAccount(JSON.parse(JSON.stringify(a)))?.positions.BNB.cross, true);
+}
+
+{
+  // 30. a long random run with cross and isolated positions in two markets: the wallet always adds up,
+  //     nothing goes negative, and a cross liquidation leaves no cross position behind
+  const now: Record<string, number> = { BTC: 50_000, BNB: 100_000 };
+  setPrices((c) => now[c]);
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32);
+  let a = newAccount();
+  let bad = 0;
+  let liqs = 0;
+  for (let i = 0; i < 20_000; i++) {
+    for (const coin of ['BTC', 'BNB']) {
+      const next = Math.max(1_000, now[coin] * (1 + (rnd() - 0.5) * 0.02));
+      const r = advance(a, coin, now[coin], next, T + i);
+      now[coin] = next;
+      if (r.events.some((e) => e.kind === 'fill' && e.fill.how === 'liq' && r.acc.fills.length && a.positions[e.fill.coin]?.cross)) {
+        liqs++;
+        if (Object.values(r.acc.positions).some((p) => p.cross) || r.acc.orders.some((o) => o.cross)) bad++;
+      }
+      a = r.acc;
+    }
+    const coin = rnd() < 0.5 ? 'BTC' : 'BNB';
+    const px = now[coin];
+    const k = rnd();
+    const side = rnd() < 0.5 ? 'long' : 'short';
+    // (positions several times the balance, so cross ones do get liquidated)
+    const size = Math.max(0.001, (rnd() * a.balance * 8 + 10) / px);
+    const lev = Math.ceil(rnd() * 200);
+    const cross = rnd() < 0.6;
+    let r: Result | null = null;
+    if (k < 0.1) r = place(a, { coin, side, type: 'market', size, leverage: lev, cross }, px, T + i, px * (side === 'long' ? 1.0004 : 0.9996), px);
+    else if (k < 0.2) r = place(a, { coin, side, type: 'limit', price: px * (side === 'long' ? 0.99 : 1.01), size, leverage: lev, cross, reduceOnly: rnd() < 0.2 }, px, T + i);
+    else if (k < 0.25) r = place(a, { coin, side, type: 'stop', price: px * (side === 'long' ? 1.01 : 0.99), size, leverage: lev, cross }, px, T + i);
+    else if (k < 0.33 && a.positions[coin]) r = closePosition(a, coin, px, T + i, rnd() < 0.5 ? 1 : 0.5);
+    else if (k < 0.35 && a.orders.length) r = cancelOrder(a, a.orders[0].id);
+    else if (k < 0.36 && a.positions[coin]) r = applyFunding(a, coin, (rnd() - 0.5) * 0.002, px, T + i);
+    else if (k < 0.4 && a.balance < 500) r = addFunds(a);
+    if (r) a = r.acc;
+    const sum = a.start + a.fills.reduce((n, f) => n + (f.pnl ?? 0) - f.fee, 0);
+    if (a.fills.length < 500 && !near(a.balance, sum, 1e-9)) bad++;
+    if (!(a.balance >= 0) || !(available(a) >= 0) || !(equity(a, (c) => now[c]) >= -1e-6) || Object.values(a.positions).some((p) => !(p.size > 0) || !(p.margin >= 0) || !isFinite(liqPrice(p, a)))) bad++;
+  }
+  check('cross random run: nothing inconsistent', bad, 0);
+  check('cross random run: it did trade, and cross positions were liquidated', [a.fills.length > 100, liqs > 3], [true, true]);
+  setPrices(() => undefined);
 }
 
 console.log(`${passed} passed, ${failed} failed`);

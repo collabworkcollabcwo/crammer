@@ -2,8 +2,8 @@ import { IconPlus, IconSettings, IconX } from '@tabler/icons-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { dirClass, fmtDateTime, fmtPct, fmtPrice, fmtTime } from '../lib/format';
 import { market, useTicker } from '../lib/market';
-import { addFunds, cancelAllOrders, cancelOrder, closePosition, fmtMoney, fmtSize, HOW_LABEL, resetAccount, setFees, setTpSl, usePaper } from '../lib/paper';
-import { available, equity, feeRate, initialMargin, leverageOf, liqPrice, rules, START_BALANCE, stats, TOP_UP, unrealised, usedMargin, type Fill, type Order, type Position } from '../lib/paperCore';
+import { addFunds, cancelAllOrders, cancelOrder, closePosition, fmtMoney, fmtSize, HOW_LABEL, resetAccount, setFees, setTpSl, useCrossPrices, usePaper } from '../lib/paper';
+import { available, equity, feeRate, initialMargin, leverageOf, liqPrice, openPnl, rules, START_BALANCE, stats, TOP_UP, unrealised, usedMargin, type Fill, type Order, type Position } from '../lib/paperCore';
 import { useStore } from '../lib/store';
 import { plainName, type Coin } from '../lib/symbols';
 import { num, plainPrice } from './PaperTicket';
@@ -22,6 +22,40 @@ export function usePaperTotals() {
     return { acc, equity: eq, open: eq - acc.balance, total: eq - acc.start, totalPct: (eq / acc.start - 1) * 100, used: usedMargin(acc), free: available(acc) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [acc, prices]);
+}
+
+/** the most one "Add" puts in (beyond it a number this size loses its cents) */
+const MOST_ADDED = 1e12;
+/** "250000", "250,000", "250k", "2.5m", "1b" → the amount; NaN when it is not one */
+function amountOf(text: string): number {
+  const m = /^\$?\s*(\d[\d,]*\.?\d*|\.\d+)\s*([kmb])?$/i.exec(text.trim());
+  if (!m) return NaN;
+  const v = parseFloat(m[1].replace(/,/g, '')) * ({ k: 1e3, m: 1e6, b: 1e9 }[(m[2] ?? '').toLowerCase()] ?? 1);
+  return v > 0 && v <= MOST_ADDED ? v : NaN;
+}
+
+/** More pretend money: any amount typed, or the quick button for another 10,000. */
+function MoreMoney() {
+  const [text, setText] = useState('');
+  const amount = amountOf(text);
+  const add = () => {
+    if (!(amount > 0)) return;
+    addFunds(amount);
+    setText('');
+  };
+  return (
+    <div className="pt-funds">
+      <div className="pt-input pt-funds-amt" title="Add any amount of pretend money: type it (500000, 500k, 2m) and press Add or Enter">
+        <input inputMode="decimal" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && add()} placeholder="Amount" aria-label="Amount of pretend money to add" />
+        <button type="button" disabled={!(amount > 0)} onClick={add}>
+          Add
+        </button>
+      </div>
+      <button className="pt-more" onClick={() => addFunds()} title={`The quick one: adds ${fmtMoney(TOP_UP)} of pretend money to your balance. Press again for another ${fmtMoney(TOP_UP)}.`}>
+        <IconPlus size={13} stroke={2.5} /> Get more money
+      </button>
+    </div>
+  );
 }
 
 /** The account in numbers, with "Get more money" and its settings (fees, start over). */
@@ -48,7 +82,7 @@ export function PaperAccount() {
         <span>Balance</span>
         <b>{fmtMoney(t.acc.balance)}</b>
       </div>
-      <div className="pt-stat" title="Balance that is not set aside for an open position">
+      <div className="pt-stat" title="Balance that is not set aside for an open position. The profit of cross positions counts towards it and their loss against it.">
         <span>Available</span>
         <b>{fmtMoney(t.free)}</b>
       </div>
@@ -56,9 +90,7 @@ export function PaperAccount() {
         <span>In positions</span>
         <b>{fmtMoney(t.used)}</b>
       </div>
-      <button className="pt-more" onClick={addFunds} title={`Adds ${fmtMoney(TOP_UP)} of pretend money to your balance. Press again for another ${fmtMoney(TOP_UP)}.`}>
-        <IconPlus size={13} stroke={2.5} /> Get more money
-      </button>
+      <MoreMoney />
       <button className={`pt-gear ${menu ? 'on' : ''}`} onClick={() => setMenu((v) => !v)} title="Paper account settings: fees, start over" aria-label="Paper account settings">
         <IconSettings size={15} stroke={1.75} />
       </button>
@@ -188,8 +220,10 @@ function PositionRow({ p, onCoin }: { p: Position; onCoin: (c: Coin) => void }) 
   const acc = usePaper((s) => s.acc);
   const t = useTicker(p.coin);
   const px = t?.last;
-  const pnl = px ? Math.max(unrealised(p, px), -p.margin) : undefined;
-  const liq = liqPrice(p);
+  const pnl = px ? openPnl(p, px) : undefined;
+  // (a cross position's liquidation price moves with the other cross positions' prices)
+  useCrossPrices();
+  const liq = liqPrice(p, acc);
   const [edit, setEdit] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const name = plainName(p.coin);
@@ -206,8 +240,9 @@ function PositionRow({ p, onCoin }: { p: Position; onCoin: (c: Coin) => void }) 
           <i className={`pt-side ${p.side}`}>
             {p.side === 'long' ? 'Long' : 'Short'} {leverageOf(p).toFixed(leverageOf(p) < 10 ? 1 : 0).replace(/\.0$/, '')}x
           </i>
+          <small title={p.cross ? 'Cross margin: your whole balance stands behind this position' : 'Isolated margin: this position has its own money and can lose no more than that'}>{p.cross ? 'Cross' : 'Isolated'}</small>
         </span>
-        <span className="r" data-k="Size" title={`Set aside for it (margin, with its open loss): ${fmtMoney(p.margin)}${funded ? ` · funding ${funded > 0 ? 'paid' : 'received'} so far: ${fmtMoney(Math.abs(funded))}` : ''}`}>
+        <span className="r" data-k="Size" title={`${p.cross ? 'What it takes from your free balance (cross margin: the whole balance stands behind it)' : 'Set aside for it (margin, with its open loss)'}: ${fmtMoney(p.margin)}${funded ? ` · funding ${funded > 0 ? 'paid' : 'received'} so far: ${fmtMoney(Math.abs(funded))}` : ''}`}>
           {fmtSize(p.size)}
           <small>{fmtMoney(p.size * (px ?? p.entry))}</small>
         </span>
@@ -215,7 +250,14 @@ function PositionRow({ p, onCoin }: { p: Position; onCoin: (c: Coin) => void }) 
           {fmtPrice(p.coin, p.entry)}
           <small>{fmtPrice(p.coin, px)}</small>
         </span>
-        <span className="r pt-liq" data-k="Liquidation" title={venue ? `When ${venue}'s mark price for ${name} gets here the position is closed by force (${venue}'s own margin table and formula)` : 'At this price the position is closed by force and its cost is lost'}>
+        <span className="r pt-liq" data-k="Liquidation" title={
+            p.cross
+              ? `Cross margin: when ${venue ? `${venue}'s mark price for ${name}` : 'the price'} gets here, your balance no longer covers what your cross positions have to keep. They are all closed by force and the balance is lost. This price moves with your balance and your other cross positions.`
+              : venue
+                ? `When ${venue}'s mark price for ${name} gets here the position is closed by force (${venue}'s own margin table and formula)`
+                : 'At this price the position is closed by force and its cost is lost'
+          }
+        >
           {liq > 0 ? fmtPrice(p.coin, liq) : 'none'}
         </span>
         <span
@@ -324,7 +366,7 @@ function OrderRow({ o, onCoin }: { o: Order; onCoin: (c: Coin) => void }) {
         {fmtSize(o.size)}
         <small>
           {fmtMoney(o.size * o.price)}
-          {o.reduceOnly ? '' : ` · ${o.leverage}x`}
+          {o.reduceOnly ? '' : ` · ${o.leverage}x${o.cross ? ' cross' : ''}`}
         </small>
       </span>
       <span className="r pt-two-lines" data-k="TP / SL">

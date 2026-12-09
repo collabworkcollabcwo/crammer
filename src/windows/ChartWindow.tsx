@@ -30,6 +30,7 @@ import { followPrice, offerCandle } from '../lib/livePrice';
 import { candleColor, chartStyle, chartTypeOf, PriceStyle, type ChartColors } from '../lib/chartStyle';
 import { ChartStyleMenu } from '../components/ChartStyleMenu';
 import { PaperLines } from '../components/PaperLines';
+import { PaperMarks } from '../components/PaperMarks';
 import { coinsStore, INTERVAL_LABEL, INTERVAL_MS, isSpotInterval, MAIN_INTERVALS, meta as coinMeta, pairParts, useMyCoins, type Coin, type Interval, isBybitSymbol, pairScale, plainName, isPair } from '../lib/symbols';
 import { TimeframeMenu } from '../components/TimeframeMenu';
 import { CoinSearch } from '../components/CoinSearch';
@@ -894,6 +895,7 @@ export function ChartWindow({ win, focused }: { win: Win; focused: boolean }) {
         )}
         {dm && <DrawStyleBar dm={dm} />}
         {made && !isPair(coin) && <PaperLines chart={made.chart} series={made.candles} host={made.host} coin={coin} onError={toast} />}
+        {made && !isPair(coin) && <PaperMarks series={made.candles} coin={coin} interval={interval} />}
         {lg && (
           <div className="chart-legend">
             <div className="lg-row">

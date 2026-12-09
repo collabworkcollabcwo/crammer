@@ -10,7 +10,7 @@
  */
 import { spotMode } from './binance';
 import { binanceFetch } from './binanceGate';
-import type { Bar, FundingEvent } from './paperCore';
+import { deepen, type Bar, type FundingEvent } from './paperCore';
 import { venueOf } from './paperRules';
 import { bybitSymbolFor, meta, type Coin } from './symbols';
 
@@ -19,6 +19,8 @@ type Level = [number, number];
 export interface Book {
   bids: Level[];
   asks: Level[];
+  /** when the exchange showed it */
+  at: number;
 }
 
 const FAPI = 'https://fapi.binance.com';
@@ -31,33 +33,59 @@ const levels = (rows: unknown): Level[] => (Array.isArray(rows) ? rows.map((x) =
 const hl = (body: object) => fetch(HL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
 const bybitSymbol = (coin: Coin) => bybitSymbolFor(coin) ?? meta(coin).bybit;
 
-async function book(coin: Coin): Promise<Book | null> {
+/**
+ * As deep as each exchange gives it (1000 levels on Binance and Bybit): a big order is filled through
+ * what is really there, not through a guess made from the thin first few levels.
+ */
+async function book(coin: Coin): Promise<Omit<Book, 'at'> | null> {
   const m = meta(coin);
   // the book of the market whose price the terminal is showing (a Binance coin on SPOT prices: the spot book)
   if (m.src === 'spot' || (m.src === 'binance' && spotMode(m.binance))) {
-    const j = await binanceFetch(`${SPOT}/api/v3/depth?symbol=${m.binance}&limit=100`, undefined, false, true).then((r) => r.json());
+    const j = await binanceFetch(`${SPOT}/api/v3/depth?symbol=${m.binance}&limit=1000`, undefined, false, true).then((r) => r.json());
     return { bids: levels(j.bids), asks: levels(j.asks) };
   }
   if (m.src === 'binance') {
-    const j = await binanceFetch(`${FAPI}/fapi/v1/depth?symbol=${m.binance}&limit=500`, undefined, false, true).then((r) => r.json());
+    const j = await binanceFetch(`${FAPI}/fapi/v1/depth?symbol=${m.binance}&limit=1000`, undefined, false, true).then((r) => r.json());
     return { bids: levels(j.bids), asks: levels(j.asks) };
   }
   if (m.src === 'bybit') {
-    const j = await fetch(`${BYBIT}/v5/market/orderbook?category=linear&symbol=${bybitSymbol(coin)}&limit=200`).then((r) => r.json());
+    const j = await fetch(`${BYBIT}/v5/market/orderbook?category=linear&symbol=${bybitSymbol(coin)}&limit=1000`).then((r) => r.json());
     return { bids: levels(j.result?.b), asks: levels(j.result?.a) };
   }
   if (m.src === 'hyperliquid') {
-    const j = await hl({ type: 'l2Book', coin: m.hl });
-    const side = (rows: { px: string; sz: string }[] | undefined) => levels((rows ?? []).map((x) => [x.px, x.sz]));
-    return { bids: side(j.levels?.[0]), asks: side(j.levels?.[1]) };
+    // Hyperliquid shows 20 levels a side. Asked for in wider steps of price it shows 20 wider ones:
+    // the three together reach a few percent deep
+    type HlBook = { levels?: { px: string; sz: string }[][] } | null;
+    const wider = (nSigFigs: number): Promise<HlBook> => hl({ type: 'l2Book', coin: m.hl, nSigFigs }).catch(() => null);
+    const [fine, mid, wide]: HlBook[] = await Promise.all([hl({ type: 'l2Book', coin: m.hl }), wider(4), wider(3)]);
+    const side = (j: HlBook, i: number) => levels((j?.levels?.[i] ?? []).map((x) => [x.px, x.sz]));
+    const all = (i: number) => deepen(deepen(side(fine, i), side(mid, i), i === 0), side(wide, i), i === 0);
+    return { bids: all(0), asks: all(1) };
   }
   return null;
 }
 
-/** The market's order book right now; null when it has none or it did not come in time. */
-export async function fetchBook(coin: Coin, ms = 1500): Promise<Book | null> {
-  const b = await within(book(coin), ms);
-  return b && b.bids.length && b.asks.length ? b : null;
+const lastBook = new Map<Coin, Book>();
+/** a book older than this says nothing about how deep the market is now */
+const BOOK_KEEP_MS = 5 * 60_000;
+
+/**
+ * The market's order book right now; null when it has none. When the exchange does not answer in time
+ * (its requests are paced, see binanceGate.ts), the book it last showed, if that was minutes ago at
+ * most: `at` says how old it is, and the caller moves it to the price of now. Without that an order
+ * that happened to wait would be filled at the price showing, however big it is.
+ */
+export async function fetchBook(coin: Coin, ms = 2000): Promise<Book | null> {
+  const asked = book(coin).then((b) => {
+    if (!b || !b.bids.length || !b.asks.length) return null;
+    const full: Book = { ...b, at: Date.now() };
+    lastBook.set(coin, full);
+    return full;
+  });
+  const b = await within(asked, ms);
+  if (b) return b;
+  const old = lastBook.get(coin);
+  return old && Date.now() - old.at < BOOK_KEEP_MS ? old : null;
 }
 
 async function funding(coin: Coin, since: number): Promise<FundingEvent[] | null> {

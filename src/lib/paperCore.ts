@@ -2,8 +2,12 @@
  * Paper trading: the rules, with no browser in them (lib/paper.ts connects them to the live prices).
  *
  * One pretend account in USDT. Any market with a price is traded like a perpetual contract: long or
- * short, with leverage, isolated margin per position, and one position per market (selling while long
- * reduces it, closes it, or turns it into a short).
+ * short, with leverage, and one position per market (selling while long reduces it, closes it, or turns
+ * it into a short). A position is in one of the exchanges' two margin modes:
+ *  - isolated: it has its own margin, which is the most it can lose
+ *  - cross: the account's whole balance stands behind it, together with every other cross position; it
+ *    is liquidated when that balance no longer covers what the cross positions have to keep, and then
+ *    the balance is what is lost
  *
  * The numbers are the exchange's own (see Rules): a market that is a Binance, Bybit or Hyperliquid
  * contract has that exchange's fees, its margin table (how much margin a position of a given size has
@@ -83,6 +87,16 @@ export const setRules = (fn: (coin: string) => Rules) => {
 };
 export const rules = (coin: string): Rules => rulesOf(coin) ?? DEFAULT_RULES;
 
+let priceNow: (coin: string) => number | undefined = () => undefined;
+/**
+ * Where "the price each market is measured by right now" comes from: its mark price, the traded price
+ * where it has none (lib/paper.ts gives the live ones; the tests give theirs). Cross margin needs it: the
+ * profit or loss of every cross position stands behind all the others.
+ */
+export const setPrices = (fn: (coin: string) => number | undefined) => {
+  priceNow = fn;
+};
+
 export interface Position {
   coin: string;
   side: Side;
@@ -90,8 +104,13 @@ export interface Position {
   size: number;
   /** average entry price */
   entry: number;
-  /** USDT set aside for this position: the most it can lose */
+  /**
+   * USDT set aside for this position. Isolated: the most it can lose. Cross: what it takes from the
+   * balance free for new orders (its value ÷ leverage); the whole cross balance stands behind it.
+   */
   margin: number;
+  /** cross margin (absent: isolated) */
+  cross?: boolean;
   /** the leverage it was opened with (adding to it at another leverage gives the mix of the two) */
   lev?: number;
   tp?: number;
@@ -119,6 +138,8 @@ export interface Order {
   sl?: number;
   /** may only make an open position smaller */
   reduceOnly?: boolean;
+  /** the position it opens is a cross one (a market with a position open keeps that position's mode) */
+  cross?: boolean;
   createdAt: number;
 }
 
@@ -173,6 +194,8 @@ export interface OrderRequest {
   tp?: number;
   sl?: number;
   reduceOnly?: boolean;
+  /** cross margin for the position it opens (absent: isolated) */
+  cross?: boolean;
 }
 
 export const newAccount = (start = START_BALANCE): Account => ({ start, balance: start, positions: {}, orders: [], fills: [], fees: true, seq: 1 });
@@ -194,10 +217,27 @@ const money = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 
 
 /** USDT locked in open positions */
 export const usedMargin = (a: Account) => Object.values(a.positions).reduce((n, p) => n + p.margin, 0);
-/** USDT free to open new positions with */
-export const available = (a: Account) => Math.max(0, a.balance - usedMargin(a));
 /** profit or loss of a position at this price, not yet final */
 export const unrealised = (p: Position, price: number) => (price - p.entry) * p.size * dirOf(p.side);
+/** …as the screens show it: an isolated position cannot lose more than its margin, a cross one can */
+export const openPnl = (p: Position, price: number) => (p.cross ? unrealised(p, price) : Math.max(unrealised(p, price), -p.margin));
+
+/** one market's price given by the caller (the price an order is filling at), instead of the one from setPrices */
+type Own = { coin: string; price: number };
+/** the price a position is measured by right now; its entry when no price is known */
+function nowOf(p: Position, own?: Own): number {
+  if (own && own.coin === p.coin && ok(own.price)) return own.price;
+  const v = priceNow(p.coin);
+  return ok(v) ? v : p.entry;
+}
+/** The cross balance: the wallet without what is set aside for isolated positions. All of it stands behind every cross position. */
+export const crossWallet = (a: Account) => Math.max(0, a.balance - Object.values(a.positions).reduce((n, p) => n + (p.cross ? 0 : p.margin), 0));
+const crossUnrealised = (a: Account, own?: Own) => Object.values(a.positions).reduce((n, p) => n + (p.cross ? unrealised(p, nowOf(p, own)) : 0), 0);
+/**
+ * USDT free to open new positions with: the wallet minus what the open positions have set aside. As on
+ * the exchanges, the cross positions' profit right now counts towards it and their loss against it.
+ */
+export const available = (a: Account, own?: Own) => Math.max(0, a.balance - usedMargin(a) + crossUnrealised(a, own));
 type Sized = Pick<Position, 'size' | 'entry' | 'margin' | 'lev'>;
 export const leverageOf = (p: Sized) => (ok(p.lev) ? p.lev : (p.entry * p.size) / p.margin);
 /** what was set aside when the position was opened (funding can have taken from `margin` since): profit in % is counted on this, as exchanges do */
@@ -213,7 +253,7 @@ function scaleOf(R: Rules, p: Sized): number {
   const lev = leverageOf(p);
   return lev > max ? max / lev : 1;
 }
-type Held = Sized & Pick<Position, 'coin' | 'side'>;
+type Held = Sized & Pick<Position, 'coin' | 'side' | 'cross'>;
 
 /** The margin a position has to keep at this (mark) price: it is liquidated when margin + profit or loss is no more than this. */
 export function maintenance(p: Held, price: number): number {
@@ -231,13 +271,20 @@ export function maintenance(p: Held, price: number): number {
  * which is Binance's and Bybit's own formula for an isolated position, (margin + cum − side·size·entry) /
  * (size·rate − side·size), with `rate` and `cum` from the step of the table the position's value AT THAT
  * PRICE falls in (not the step it was opened in), as the exchanges say to work it out.
+ *
+ * A cross position (give the account it is in): instead of its own margin, what stands behind it is the
+ * cross balance, plus the profit or loss of the other cross positions, minus the margin those have to
+ * keep, at their prices right now. That is the same formula with Binance's cross terms (wallet balance −
+ * maintenance margin of the other contracts + their unrealised PnL), so its liquidation price moves
+ * with the balance and with the other cross positions.
  */
-export function liqPrice(p: Held): number {
+export function liqPrice(p: Held, acc?: Account): number {
   const R = rules(p.coin);
   const s = dirOf(p.side);
   const k = scaleOf(R, p);
   const value = p.entry * p.size;
-  const at = (t: Tier) => (s * value - p.margin - t.cum * k) / (p.size * (s - t.rate * k));
+  const margin = p.cross && acc ? crossBacking(acc, p.coin) : p.margin;
+  const at = (t: Tier) => (s * value - margin - t.cum * k) / (p.size * (s - t.rate * k));
   let from = 0;
   for (const t of R.tiers) {
     const P = at(t);
@@ -249,14 +296,42 @@ export function liqPrice(p: Held): number {
   return 0;
 }
 
+/** what stands behind the cross position of market `coin` against its loss (see liqPrice) */
+function crossBacking(acc: Account, coin: string): number {
+  let v = crossWallet(acc);
+  for (const q of Object.values(acc.positions)) {
+    if (!q.cross || q.coin === coin) continue;
+    const px = nowOf(q);
+    v += unrealised(q, px) - maintenance(q, px);
+  }
+  return v;
+}
+
+/**
+ * Where a position opened now would be liquidated: the order form's estimate. `fee`: what opening it
+ * costs (it comes out of the balance that stands behind a cross position). A position already open in
+ * this market is left out: the estimate is for this order alone.
+ */
+export function liqPriceNew(acc: Account, n: { coin: string; side: Side; size: number; entry: number; lev: number; cross?: boolean }, fee = 0): number {
+  const held = { ...n, margin: (n.size * n.entry) / n.lev };
+  if (!n.cross) return liqPrice(held);
+  const positions = { ...acc.positions };
+  delete positions[n.coin];
+  return liqPrice(held, { ...acc, positions, balance: Math.max(0, acc.balance - fee) });
+}
+
 /** The account's worth right now: the wallet plus every open position's profit or loss. */
 export function equity(a: Account, priceOf: (coin: string) => number | undefined): number {
   let v = a.balance;
+  let cross = 0;
   for (const p of Object.values(a.positions)) {
     const px = priceOf(p.coin);
-    if (ok(px)) v += Math.max(unrealised(p, px), -p.margin);
+    if (!ok(px)) continue;
+    if (p.cross) cross += unrealised(p, px);
+    else v += Math.max(unrealised(p, px), -p.margin);
   }
-  return v;
+  // (the cross positions can lose the cross balance between them, and no more)
+  return v + Math.max(cross, -crossWallet(a));
 }
 
 /** The biggest value (USDT) a new position can have with this much free balance. */
@@ -283,6 +358,7 @@ interface Exec {
   tp?: number;
   sl?: number;
   reduceOnly?: boolean;
+  cross?: boolean;
   /** the price its size was worked out at (the one showing when it was sent, an order's own): see `execute` */
   sizedAt?: number;
 }
@@ -297,6 +373,9 @@ interface Exec {
  * a position with high leverage would be liquidated the moment it opens. So it is here: the open loss is
  * set aside with the margin, and the position starts with all of its room, measured from `ref`.
  *
+ * A cross position needs no such thing set aside: the order still has to be able to pay for its open loss
+ * (as on Binance), but from then on that loss is simply part of the balance that stands behind it.
+ *
  * An order that the balance covered at the price it was sized at, but not at the price it got (the order
  * book gave a worse one, or there is an open loss to set aside), is cut to what the balance covers.
  */
@@ -306,13 +385,15 @@ function execute(acc0: Account, r: Exec, price: number, how: How, ts: number, re
   const rate = feeRate(acc, how, r.coin);
   let left = r.size;
   const pos = acc.positions[r.coin];
+  // a market keeps the margin mode of the position open in it (exchanges do not let it be changed then)
+  const cross = pos ? !!pos.cross : !!r.cross;
   if (pos && pos.side !== r.side) {
     // (a whisker short of the whole position is the whole position: sizes are worked out from money)
     const all = left >= pos.size * (1 - 1e-9);
     const size = all ? pos.size : left;
     const marginOut = all ? pos.margin : pos.margin * (size / pos.size);
-    // isolated margin: a position can lose what was set aside for it and no more
-    const pnl = Math.max((price - pos.entry) * size * dirOf(pos.side), -marginOut);
+    // isolated margin: a position can lose what was set aside for it and no more; cross: the cross balance
+    const pnl = Math.max((price - pos.entry) * size * dirOf(pos.side), pos.cross ? -crossWallet(acc) : -marginOut);
     const fee = size * price * rate;
     const positions = { ...acc.positions };
     if (all) delete positions[r.coin];
@@ -327,7 +408,7 @@ function execute(acc0: Account, r: Exec, price: number, how: How, ts: number, re
   }
   let error: string | undefined;
   if (left > 0) {
-    const free = available(acc);
+    const free = available(acc, { coin: r.coin, price: ok(ref) ? ref : price });
     // what one coin of it needs: its margin, its fee, and its open loss
     const lossPer = ok(ref) ? Math.max(0, (price - ref) * dirOf(r.side)) : 0;
     const per = price * (1 / r.leverage + rate) + lossPer;
@@ -342,8 +423,8 @@ function execute(acc0: Account, r: Exec, price: number, how: How, ts: number, re
       const cur = acc.positions[r.coin];
       const next: Position = cur
         ? // (the leverage of the two together: their value over what was set aside for them)
-          { ...cur, size: cur.size + left, entry: (cur.entry * cur.size + price * left) / (cur.size + left), margin: cur.margin + margin + openLoss, lev: (cur.entry * cur.size + value) / (initialMargin(cur) + margin), tp: r.tp ?? cur.tp, sl: r.sl ?? cur.sl }
-        : { coin: r.coin, side: r.side, size: left, entry: price, margin: margin + openLoss, lev: r.leverage, tp: r.tp, sl: r.sl, openedAt: ts };
+          { ...cur, size: cur.size + left, entry: (cur.entry * cur.size + price * left) / (cur.size + left), margin: cur.margin + margin + (cross ? 0 : openLoss), lev: (cur.entry * cur.size + value) / (initialMargin(cur) + margin), tp: r.tp ?? cur.tp, sl: r.sl ?? cur.sl }
+        : { coin: r.coin, side: r.side, size: left, entry: price, margin: margin + (cross ? 0 : openLoss), cross: cross || undefined, lev: r.leverage, tp: r.tp, sl: r.sl, openedAt: ts };
       const rec = record({ ...acc, positions: { ...acc.positions, [r.coin]: next }, balance: acc.balance - fee }, { ts, coin: r.coin, side: r.side, how, price, size: left, fee, effect: cur ? 'add' : 'open' });
       acc = rec.acc;
       events.push({ kind: 'fill', fill: rec.fill });
@@ -381,7 +462,8 @@ export interface Take {
  * first): it takes each level's amount in turn, and its price is the average of what it took.
  *
  * `band`: it trades no further than this from the best price (see Rules.band); what is left is not
- * filled. Where the book shown ends before that, it is taken to carry on just as deep as it is shown.
+ * filled. Where the book shown ends before that, it is taken to carry on as deep as the far half of what
+ * is shown (an order book is thinnest right at the price, so the near half would make it look too thin).
  */
 export function bookTake(levels: [number, number][], size: number, band = Infinity): Take | undefined {
   if (!ok(size)) return undefined;
@@ -389,8 +471,8 @@ export function bookTake(levels: [number, number][], size: number, band = Infini
   let cost = 0;
   let first = 0;
   let far = 0;
-  let shown = 0;
   let stopped = false;
+  const seen: [number, number][] = [];
   for (const [px, amount] of levels) {
     if (!ok(px) || !ok(amount)) continue;
     if (!first) first = px;
@@ -399,7 +481,7 @@ export function bookTake(levels: [number, number][], size: number, band = Infini
       break;
     }
     far = px;
-    shown += amount;
+    seen.push([px, amount]);
     const take = Math.min(left, amount);
     cost += take * px;
     left -= take;
@@ -410,7 +492,8 @@ export function bookTake(levels: [number, number][], size: number, band = Infini
   if (!stopped && far !== first) {
     const down = far < first;
     const end = isFinite(band) ? first * (down ? 1 - band : 1 + band) : down ? 0 : Infinity;
-    const perPrice = shown / Math.abs(far - first);
+    const half = Math.abs(far - first) / 2;
+    const perPrice = seen.reduce((n, [px, amount]) => n + (Math.abs(px - first) > half ? amount : 0), 0) / half;
     const more = Math.min(left, perPrice * Math.abs(end - far));
     if (more > 0) {
       cost += more * (far + ((down ? -1 : 1) * (more / perPrice)) / 2);
@@ -419,6 +502,30 @@ export function bookTake(levels: [number, number][], size: number, band = Infini
   }
   const got = size - left;
   return got > 0 ? { size: left <= size * 1e-12 ? size : got, price: cost / got } : undefined;
+}
+
+/**
+ * A book shown level by level, carried on with the same book shown in wider steps of price (each of
+ * those levels is everything between it and the one before): the wider one's part beyond the first one's
+ * last level, each step at the middle of the prices it covers. `down`: bids (prices falling).
+ */
+export function deepen(near: [number, number][], wide: [number, number][], down: boolean): [number, number][] {
+  if (!near.length) return wide;
+  const far = near[near.length - 1][0];
+  let have = near.reduce((n, l) => n + l[1], 0);
+  let cum = 0;
+  let edge = far;
+  const out = [...near];
+  for (const [p, q] of wide) {
+    cum += q;
+    if (down ? p >= far : p <= far) continue;
+    // (what the wider book has up to here that the finer one did not show)
+    const more = cum - have;
+    if (more > 0) out.push([(edge + p) / 2, more]);
+    have = Math.max(have, cum);
+    edge = p;
+  }
+  return out;
 }
 
 /**
@@ -457,7 +564,7 @@ export function place(acc: Account, req0: OrderRequest, last: number, ts: number
         const need = opens * req.price * (1 / req.leverage + feeRate(acc, req.type, req.coin));
         if (need > available(acc) * (1 + 1e-9)) return fail(`Not enough balance: this needs ${money(need)} USDT and ${money(available(acc))} is available.`);
       }
-      const order: Order = { id: `o${acc.seq}`, coin: req.coin, side: req.side, type: req.type, price: req.price, size: req.size, leverage: req.leverage, tp, sl, reduceOnly: req.reduceOnly || undefined, createdAt: ts };
+      const order: Order = { id: `o${acc.seq}`, coin: req.coin, side: req.side, type: req.type, price: req.price, size: req.size, leverage: req.leverage, tp, sl, reduceOnly: req.reduceOnly || undefined, cross: req.cross || undefined, createdAt: ts };
       return { acc: { ...acc, orders: [...acc.orders, order], seq: acc.seq + 1 }, events: [] };
     }
   }
@@ -466,7 +573,7 @@ export function place(acc: Account, req0: OrderRequest, last: number, ts: number
   // (a limit order that trades at once never gets worse than its own price)
   let at = ok(fill) ? fill : last;
   if (req.type === 'limit' && ok(req.price)) at = buy ? Math.min(at, req.price) : Math.max(at, req.price);
-  const r = execute(acc, { coin: req.coin, side: req.side, size: req.size, leverage: req.leverage, tp, sl, reduceOnly: req.reduceOnly, sizedAt: last }, at, 'market', ts, ok(mark) ? mark : last);
+  const r = execute(acc, { coin: req.coin, side: req.side, size: req.size, leverage: req.leverage, tp, sl, reduceOnly: req.reduceOnly, cross: req.cross, sizedAt: last }, at, 'market', ts, ok(mark) ? mark : last);
   return r.events.length ? r : { ...r, acc };
 }
 
@@ -491,15 +598,17 @@ export function closePosition(acc: Account, coin: string, last: number, ts: numb
  *
  * As on Binance and Bybit, what is paid comes out of the free balance first, and only what that cannot
  * cover out of the position's own margin (which brings its liquidation closer); what is received goes
- * to the balance. One payment is never made twice (`ts` at or before the last one made is ignored), and a
- * position pays only for funding times it was open at.
+ * to the balance. A cross position pays from the cross balance, all of which stands behind it anyway.
+ * One payment is never made twice (`ts` at or before the last one made is ignored), and a position pays
+ * only for funding times it was open at.
  */
 export function applyFunding(acc: Account, coin: string, rate: number, price: number, ts: number): Result {
   const pos = acc.positions[coin];
   if (!pos || !isFinite(rate) || !ok(price) || ts <= Math.max(pos.fundedAt ?? 0, pos.openedAt)) return { acc, events: [] };
-  const amount = pos.size * price * rate * dirOf(pos.side);
-  if (!amount) return { acc: { ...acc, positions: { ...acc.positions, [coin]: { ...pos, fundedAt: ts } } }, events: [] };
-  const short = Math.max(0, amount - available(acc));
+  const due = pos.size * price * rate * dirOf(pos.side);
+  if (!due) return { acc: { ...acc, positions: { ...acc.positions, [coin]: { ...pos, fundedAt: ts } } }, events: [] };
+  const amount = pos.cross ? Math.min(due, crossWallet(acc)) : due;
+  const short = pos.cross ? 0 : Math.max(0, amount - available(acc));
   const next: Position = { ...pos, margin: Math.max(0, pos.margin - short), fundedAt: ts, funding: (pos.funding ?? 0) + amount };
   const rec = record({ ...acc, positions: { ...acc.positions, [coin]: next }, balance: Math.max(0, acc.balance - amount) }, { ts, coin, side: pos.side, how: 'funding', price, size: pos.size, fee: amount, effect: 'funding' });
   return { acc: rec.acc, events: [{ kind: 'fill', fill: rec.fill }] };
@@ -559,7 +668,7 @@ function triggersOf(acc: Account, coin: string, what: What = 'all'): Trigger[] {
   const p = acc.positions[coin];
   if (p) {
     const d = dirOf(p.side);
-    const liq = what === 'orders' ? 0 : liqPrice(p);
+    const liq = what === 'orders' ? 0 : liqPrice(p, acc);
     if (liq > 0) out.push({ level: liq, dir: -d as 1 | -1, kind: 'liq' });
     if (what === 'liq') return out;
     if (p.sl != null) out.push({ level: p.sl, dir: -d as 1 | -1, kind: 'sl' });
@@ -584,7 +693,7 @@ function fire(acc: Account, coin: string, t: Trigger, price: number, ts: number,
   if (t.kind === 'order') {
     const o = t.order!;
     const without = { ...acc, orders: acc.orders.filter((x) => x.id !== o.id) };
-    const r = execute(without, { coin, side: o.side, size: o.size, leverage: o.leverage, tp: o.tp, sl: o.sl, reduceOnly: o.reduceOnly, sizedAt: o.price }, price, o.type, ts, ref);
+    const r = execute(without, { coin, side: o.side, size: o.size, leverage: o.leverage, tp: o.tp, sl: o.sl, reduceOnly: o.reduceOnly, cross: o.cross, sizedAt: o.price }, price, o.type, ts, ref);
     if (!r.error) return r;
     // it could not fill (the balance went elsewhere since it was placed): the order is gone either way
     if (!r.events.some((e) => e.kind === 'fill')) {
@@ -596,6 +705,7 @@ function fire(acc: Account, coin: string, t: Trigger, price: number, ts: number,
   const pos = acc.positions[coin];
   if (!pos) return { acc, events: [] };
   if (t.kind === 'liq') {
+    if (pos.cross) return liquidateCross(acc, coin, price, ts);
     // closed by force at this price: the loss, then what the exchange takes for liquidating (see Rules.liqFee)
     const R = rules(coin);
     const pnl = Math.max(unrealised(pos, price), -pos.margin);
@@ -608,6 +718,49 @@ function fire(acc: Account, coin: string, t: Trigger, price: number, ts: number,
     return { acc: t2.acc, events: [{ kind: 'fill', fill: rec.fill }, ...t2.events] };
   }
   return execute(acc, { coin, side: opposite(pos.side), size: pos.size, leverage: 1, reduceOnly: true }, price, t.kind, ts);
+}
+
+/**
+ * A cross liquidation: the cross balance no longer covers what the cross positions have to keep. The
+ * exchange cancels the waiting cross orders and closes every cross position, each at its price right now
+ * (the one whose market set it off: at `price`). What is left of the cross balance after the losses is
+ * shared between the positions by their value, and each exchange takes of its share what a liquidation
+ * costs there (see Rules.liqFee). Isolated positions and their margin are not touched.
+ */
+function liquidateCross(acc: Account, coin: string, price: number, ts: number): Result {
+  const list = Object.values(acc.positions)
+    .filter((q) => q.cross)
+    .sort((a, b) => +(b.coin === coin) - +(a.coin === coin));
+  const at = (q: Position) => (q.coin === coin ? price : nowOf(q));
+  const sum = (xs: number[]) => xs.reduce((n, x) => n + x, 0);
+  const wallet = crossWallet(acc);
+  const raw = list.map((q) => unrealised(q, at(q)));
+  // the cross balance is all there is to lose: losses beyond it (the price jumped past) are cut down to it
+  const over = Math.max(0, -(wallet + sum(raw)));
+  const lost = sum(raw.map((x) => Math.max(0, -x)));
+  const pnls = raw.map((x) => (x < 0 && over > 0 ? x * (1 - over / lost) : x));
+  const left = Math.max(0, wallet + sum(pnls));
+  const values = list.map((q) => q.size * at(q));
+  const worth = sum(values);
+  const positions = { ...acc.positions };
+  for (const q of list) delete positions[q.coin];
+  let next: Account = { ...acc, positions };
+  const events: PaperEvent[] = [];
+  let balance = acc.balance;
+  list.forEach((q, i) => {
+    const R = rules(q.coin);
+    const share = worth > 0 ? left * (values[i] / worth) : 0;
+    const fee = R.liqFee === 'all' ? share : Math.min(share, values[i] * R.liqFee);
+    balance += pnls[i] - fee;
+    const rec = record(next, { ts, coin: q.coin, side: opposite(q.side), how: 'liq', price: at(q), size: q.size, fee, pnl: pnls[i], effect: 'close' });
+    next = rec.acc;
+    events.push({ kind: 'fill', fill: rec.fill });
+  });
+  const gone = next.orders.filter((o) => o.cross);
+  next = { ...next, balance: Math.max(0, balance), orders: next.orders.filter((o) => !o.cross) };
+  events.push(...gone.map((order) => ({ kind: 'cancelled' as const, order, why: 'the cross margin balance was liquidated' })));
+  const t2 = tidy(next);
+  return { acc: t2.acc, events: [...events, ...t2.events] };
 }
 
 /**
@@ -767,6 +920,7 @@ export function reviveAccount(raw: unknown): Account | null {
       size: p.size,
       entry: p.entry,
       margin: p.margin,
+      cross: p.cross === true ? true : undefined,
       lev: ok(p.lev) ? p.lev : undefined,
       tp: ok(p.tp) ? p.tp : undefined,
       sl: ok(p.sl) ? p.sl : undefined,

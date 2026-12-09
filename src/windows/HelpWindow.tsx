@@ -83,7 +83,7 @@ export function HelpWindow({ win, focused }: { win: Win; focused: boolean }) {
           </li>
           <li>
             Your position, its take profit, stop loss and liquidation price, and every waiting order are lines on the chart. Drag a tag up or down to move its line; ✕ on a tag removes it, and on the
-            position closes it.
+            position closes it. Every buy and sell is marked on its candle with an arrow at the price it got (B, S, and LIQ for a liquidation).
           </li>
           <li>
             Before you trade: click into the order form's Take profit or Stop loss and its line appears on the chart, to drag where you want it. Moving the leverage shows for a few seconds where a
@@ -91,7 +91,8 @@ export function HelpWindow({ win, focused }: { win: Win; focused: boolean }) {
           </li>
           <li>Orders are also filled while the terminal is closed: when you open it again, it goes through the candles made meanwhile and fills what the price reached, in order.</li>
           <li>
-            Every account starts with $10,000. <b>Get more money</b> in the Paper window adds another $10,000 each time you press it. The gear turns trading fees off or starts the account over.
+            Every account starts with $10,000. <b>Get more money</b> in the Paper window adds another $10,000 each time you press it; for any other amount, type it in the box beside it (500000,
+            500k, 2m) and press Add. The gear turns trading fees off or starts the account over.
           </li>
           <li>
             It follows the real exchange's rules for each market (Binance, Bybit or Hyperliquid): a market order is filled through the real order book, so a big one gets a slightly worse price;
@@ -103,9 +104,14 @@ export function HelpWindow({ win, focused }: { win: Win; focused: boolean }) {
             scaled down to fit. At 1000x a position is liquidated after a move of about 0.05%.
           </li>
           <li>
-            Every position has its own money (isolated margin): the Cost in the order form is the most it can lose, and a liquidation takes that, not the rest of your balance. A market order
-            that fills above the exchange's mark price (below it, for a short) sets that difference aside too, as exchanges do, so a new position always starts with all of its room. The most
-            your balance can open is worked out at the price showing; when the order book gives a worse one, the order is cut to what the balance covers.
+            <b>Cross</b> or <b>Isolated</b>, beside the leverage. Cross is what the exchanges start with: your whole balance stands behind the position, so it is liquidated much later, and a
+            liquidation closes every cross position and takes the balance. Isolated: the position has its own money, the Cost in the order form, and a liquidation takes that and nothing else. A
+            market keeps its mode while a position is open in it.
+          </li>
+          <li>
+            A market order is a real one: it buys up the offers in the exchange's order book, so the bigger it is the further above the price it fills. At high leverage 100% of your balance is a
+            very big order (at 1000x, $100,000 asks for about $65 million of Bitcoin), and it starts well under water for that reason. An order the balance cannot cover at the price the book gives is cut to the
+            size it does cover, at the price that size gets. A smaller share of the balance, or a limit order, pays far less.
           </li>
         </ul>
 

@@ -4,8 +4,8 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerE
 import { createPortal } from 'react-dom';
 import { dirClass, fmtPct, fmtPrice } from '../lib/format';
 import { useTicker } from '../lib/market';
-import { cancelOrder, closePosition, fmtMoney, fmtSize, moveOrder, orderDraft, setDraft, setTpSl, usePaper } from '../lib/paper';
-import { dirOf, liqPrice, rules, unrealised, type Side } from '../lib/paperCore';
+import { cancelOrder, closePosition, fmtMoney, fmtSize, moveOrder, orderDraft, setDraft, setTpSl, useCrossPrices, usePaper } from '../lib/paper';
+import { available, dirOf, feeRate, liqPrice, liqPriceNew, maxValue, openPnl, rules, toStep, unrealised, type Side } from '../lib/paperCore';
 import { useStore } from '../lib/store';
 import { DOWN, UP } from '../lib/theme';
 import { plainName, type Coin } from '../lib/symbols';
@@ -51,7 +51,11 @@ export function PaperLines({
   /** how tall a tag is, px (the phone's are taller: they are for a thumb) */
   tagH?: number;
 }) {
-  const pos = usePaper((s) => s.acc.positions[coin]);
+  const acc = usePaper((s) => s.acc);
+  const pos = acc.positions[coin];
+  // (a cross position's liquidation price moves with the other cross positions' prices)
+  const crossKey = useCrossPrices();
+  const formCross = usePaper((s) => s.cross);
   const allOrders = usePaper((s) => s.acc.orders);
   const orders = useMemo(() => allOrders.filter((o) => o.coin === coin), [allOrders, coin]);
   const last = useTicker(coin)?.last;
@@ -81,7 +85,7 @@ export function PaperLines({
       out.push({ key: 'pos', kind: 'pos', price: pos.entry, color: side, style: LineStyle.Solid });
       if (pos.tp != null) out.push({ key: 'tp', kind: 'tp', price: pos.tp, color: UP, style: LineStyle.Dashed, move: (p) => setTpSl(coin, { tp: p }) });
       if (pos.sl != null) out.push({ key: 'sl', kind: 'sl', price: pos.sl, color: DOWN, style: LineStyle.Dashed, move: (p) => setTpSl(coin, { sl: p }) });
-      const liq = liqPrice(pos);
+      const liq = liqPrice(pos, acc);
       if (liq > 0) out.push({ key: 'liq', kind: 'liq', price: liq, color: WARN, style: LineStyle.Dotted });
     }
     for (const o of orders) out.push({ key: o.id, kind: 'order', price: o.price, color: o.side === 'long' ? UP : DOWN, style: LineStyle.LargeDashed, move: (p) => moveOrder(o.id, p) });
@@ -90,15 +94,19 @@ export function PaperLines({
     if (draftTp > 0) out.push({ key: 'new-tp', kind: 'draft', which: 'tp', price: draftTp, color: UP, style: LineStyle.Dashed, move: field('tp') });
     if (draftSl > 0) out.push({ key: 'new-sl', kind: 'draft', which: 'sl', price: draftSl, color: DOWN, style: LineStyle.Dashed, move: field('sl') });
     if (liqShow && liqEntry) {
-      // (no size typed yet: a small position's, the first step of the exchange's table)
-      const size = liqShow.size > 0 ? liqShow.size : rules(coin).step || 1 / liqEntry;
+      // (no size typed yet: a small position's, the first step of the exchange's table. Cross: the biggest
+      // the balance opens at this leverage, because a small one would never be liquidated)
+      const step = rules(coin).step;
+      const rate = feeRate(acc, 'market', coin);
+      const size = liqShow.size > 0 ? liqShow.size : liqShow.cross ? toStep((maxValue(available(acc), liqShow.lev, rate) * 0.9995) / liqEntry, step) : step || 1 / liqEntry;
       for (const side of ['long', 'short'] as const) {
-        const v = liqPrice({ coin, side, size, entry: liqEntry, margin: (size * liqEntry) / liqShow.lev, lev: liqShow.lev });
+        const v = size > 0 ? liqPriceNew(acc, { coin, side, size, entry: liqEntry, lev: liqShow.lev, cross: liqShow.cross }, size * liqEntry * rate) : 0;
         if (v > 0) out.push({ key: `liq-${side}`, kind: 'preview', which: side, price: v, color: WARN, style: LineStyle.SparseDotted });
       }
     }
     return out;
-  }, [pos, orders, coin, draftTp, draftSl, liqShow, liqEntry]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pos, acc, crossKey, orders, coin, draftTp, draftSl, liqShow, liqEntry]);
 
   // the form asked for a first take profit or stop loss line: a little way from the price, where it can be picked up
   const want = draft?.want ?? null;
@@ -120,7 +128,7 @@ export function PaperLines({
     if (want === 'sl') {
       // never beyond where the form's leverage would be liquidated: there it could not do anything
       const size = rules(coin).step || 1 / last;
-      const liq = liqPrice({ coin, side: short ? 'short' : 'long', size, entry: last, margin: (size * last) / formLev, lev: formLev });
+      const liq = liqPriceNew(acc, { coin, side: short ? 'short' : 'long', size, entry: last, lev: formLev, cross: pos ? !!pos.cross : formCross });
       if (liq > 0 && (short ? price >= liq : price <= liq)) price = (last + liq) / 2;
     }
     setDraft(coin, { [want]: plainPrice(coin, price), want: null });
@@ -256,7 +264,7 @@ export function PaperLines({
     let price = last + away * span * 0.12;
     if (which === 'sl') {
       // never beyond the liquidation price, where it could not do anything
-      const liq = liqPrice(pos);
+      const liq = liqPrice(pos, acc);
       if (liq > 0 && (pos.side === 'long' ? price <= liq : price >= liq)) price = (last + liq) / 2;
     }
     const err = setTpSl(coin, { [which]: +plainPrice(coin, price) });
@@ -264,7 +272,7 @@ export function PaperLines({
   };
 
   if (!any) return null;
-  const pnl = pos && last ? Math.max(unrealised(pos, last), -pos.margin) : undefined;
+  const pnl = pos && last ? openPnl(pos, last) : undefined;
   const at = (l: Line) => (drag?.key === l.key ? drag.price : l.price);
 
   return createPortal(
@@ -340,7 +348,7 @@ export function PaperLines({
               <>
                 <b style={{ background: l.color }}>LIQ</b>
                 <span>
-                  {l.which} {liqShow.lev}x
+                  {l.which} {liqShow.lev}x{liqShow.cross && !(liqShow.size > 0) ? ' · max size' : ''}
                 </span>
               </>
             )}

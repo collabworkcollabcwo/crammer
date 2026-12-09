@@ -28,6 +28,8 @@ import { INTERVAL_MS, isPair, meta, type Coin, type Interval } from './symbols';
 export type { Account, Fill, Order, OrderRequest, PaperEvent, Position, Side } from './paperCore';
 
 core.setRules(rulesFor);
+// what every market is measured by right now: its mark price, the traded price where it has none
+core.setPrices((coin) => markOf(coin) ?? priceOf(coin));
 
 const LS_KEY = 'term.paper.v1';
 const SEEN_KEY = 'term.paper.seen.v1';
@@ -40,6 +42,8 @@ interface PaperState {
   acc: Account;
   /** the leverage the order ticket is set to */
   leverage: number;
+  /** the margin mode the order ticket is set to: cross (what the exchanges start with) or isolated */
+  cross: boolean;
   /** markets whose time away is being looked up right now (no trading in them for that moment) */
   catching: Coin[];
 }
@@ -47,15 +51,15 @@ interface PaperState {
 /** where the engine last saw each market with something waiting in it: the price (and the mark price, where there is one), and when */
 const seen = new Map<Coin, { px: number; at: number; mark?: number }>();
 
-function load(): { acc: Account; leverage: number } {
+function load(): { acc: Account; leverage: number; cross: boolean } {
   try {
     const raw = JSON.parse(localStorage.getItem(LS_KEY) ?? 'null');
     const acc = core.reviveAccount(raw?.acc);
-    if (acc) return { acc, leverage: Math.min(core.MAX_LEVERAGE, Math.max(1, Math.round(+raw.leverage) || 10)) };
+    if (acc) return { acc, leverage: Math.min(core.MAX_LEVERAGE, Math.max(1, Math.round(+raw.leverage) || 10)), cross: raw.cross !== false };
   } catch {
     /* a fresh account */
   }
-  return { acc: core.newAccount(), leverage: 10 };
+  return { acc: core.newAccount(), leverage: 10, cross: true };
 }
 function loadSeen() {
   seen.clear();
@@ -72,8 +76,8 @@ export const usePaper = <S,>(select: (s: PaperState) => S) => useStore(paper, se
 
 function save() {
   try {
-    const { acc, leverage } = paper.get();
-    localStorage.setItem(LS_KEY, JSON.stringify({ v: 1, acc, leverage }));
+    const { acc, leverage, cross } = paper.get();
+    localStorage.setItem(LS_KEY, JSON.stringify({ v: 1, acc, leverage, cross }));
   } catch {
     /* storage full or blocked: the account lives on in this tab */
   }
@@ -96,8 +100,10 @@ function saveSeen(force = false) {
 export interface LiqPreview {
   coin: Coin;
   lev: number;
-  /** in coins; 0: no size typed yet (a small position's liquidation price is shown) */
+  /** in coins; 0: no size typed yet (a small position's liquidation price is shown; cross: the biggest the balance opens) */
   size: number;
+  /** cross margin: the whole balance stands behind it */
+  cross?: boolean;
   /** a limit or stop order's own price; the live price when absent */
   entry?: number;
   until: number;
@@ -134,7 +140,7 @@ export const previewLiq = (p: Omit<LiqPreview, 'until'>) => setDraft(p.coin, { l
 /** The form changed while that preview is up: it follows, without staying any longer. */
 export function followLiqPreview(p: Omit<LiqPreview, 'until'>) {
   const cur = orderDraft.get();
-  if (cur.coin === p.coin && cur.liq && cur.liq.until > Date.now() && (cur.liq.lev !== p.lev || cur.liq.size !== p.size || cur.liq.entry !== p.entry)) orderDraft.set({ liq: { ...p, until: cur.liq.until } });
+  if (cur.coin === p.coin && cur.liq && cur.liq.until > Date.now() && (cur.liq.lev !== p.lev || cur.liq.size !== p.size || cur.liq.entry !== p.entry || !cur.liq.cross !== !p.cross)) orderDraft.set({ liq: { ...p, until: cur.liq.until } });
 }
 /** Show a preview that was made since `since` for its few seconds again (the phone's order form was covering the chart). */
 export function keepLiqPreview(coin: Coin, since: number) {
@@ -432,7 +438,7 @@ export function startPaper() {
   window.addEventListener('storage', (e) => {
     if (e.key !== LS_KEY) return;
     const next = load();
-    paper.set({ acc: next.acc, leverage: next.leverage });
+    paper.set({ acc: next.acc, leverage: next.leverage, cross: next.cross });
     rewatch(next.acc);
   });
   setInterval(() => void settleFunding(), 15_000);
@@ -468,19 +474,64 @@ function act(coin: Coin, run: (acc: Account, last: number) => Result): string | 
   return r.error ?? null;
 }
 
+type Levels = [number, number][];
 /**
- * What a market order of this size gets right now from the exchange's own order book: a buy takes the
- * offers, cheapest first, a sell the bids. Undefined when there is no book to ask (the price showing is
- * used then), or when the book is not this market's (its middle is somewhere else than the price).
+ * The side of the exchange's own order book that a market order meets right now: a buy takes the offers,
+ * cheapest first, a sell the bids. Undefined when there is no book to ask (the price showing is used
+ * then), or when the book is not this market's (its middle is somewhere else than the price).
  */
-async function bookFill(coin: Coin, side: Side, size: number): Promise<core.Take | undefined> {
-  const last = priceOf(coin);
-  if (!last || !(size > 0) || isPair(coin)) return undefined;
+async function bookSide(coin: Coin, side: Side): Promise<Levels | undefined> {
+  if (!priceOf(coin) || isPair(coin)) return undefined;
   const book = await fetchBook(coin);
-  if (!book) return undefined;
+  const now = priceOf(coin);
+  if (!book || !now) return undefined;
   const mid = (book.bids[0][0] + book.asks[0][0]) / 2;
-  if (Math.abs(mid / (priceOf(coin) ?? last) - 1) > 0.01) return undefined;
-  return core.bookTake(side === 'long' ? book.asks : book.bids, size, core.rules(coin).band);
+  const levels = side === 'long' ? book.asks : book.bids;
+  // a book from a moment ago (the exchange did not answer in time): as deep as it was, around the price of now
+  if (Date.now() - book.at > 3000) return levels.map(([p, q]) => [p + now - mid, q]);
+  return Math.abs(mid / now - 1) > 0.01 ? undefined : levels;
+}
+/** What a market order of this size gets from it: how much is filled, and at what average price. */
+async function bookFill(coin: Coin, side: Side, size: number): Promise<core.Take | undefined> {
+  if (!(size > 0)) return undefined;
+  const levels = await bookSide(coin, side);
+  return levels && core.bookTake(levels, size, core.rules(coin).band);
+}
+
+/**
+ * An order sized at the price showing can be more than the balance covers at the price the order book
+ * gives for that much (a big order climbs the book, and what it pays above the mark price has to be
+ * covered too). The exchange would refuse it; here it is cut to what the balance does cover. A smaller
+ * order climbs less far and so gets a better price, which lets it be a little bigger again: the size
+ * where the two meet is found by halving. (Cutting it at the price of the whole order instead would
+ * leave a small position with the bad price of a huge one.)
+ */
+function covered(req: OrderRequest, take: core.Take, levels: Levels, band: number): core.Take {
+  const acc = paper.get().acc;
+  const pos = acc.positions[req.coin];
+  const last = priceOf(req.coin);
+  // (an order that first closes the other side: the rules cut what is left of it)
+  if (req.reduceOnly || !last || (pos && pos.side !== req.side)) return take;
+  const buy = req.side === 'long';
+  const ref = markOf(req.coin) ?? last;
+  const rate = core.feeRate(acc, 'market', req.coin);
+  const free = core.available(acc, { coin: req.coin, price: ref });
+  // (a limit that trades at once never pays more than its own price)
+  const priceOfTake = (t: core.Take) => (req.type === 'limit' && req.price ? (buy ? Math.min(t.price, req.price) : Math.max(t.price, req.price)) : t.price);
+  const needs = (t: core.Take) => t.size * (priceOfTake(t) * (1 / req.leverage + rate) + Math.max(0, (priceOfTake(t) - ref) * (buy ? 1 : -1)));
+  if (needs(take) <= free * (1 + 1e-9)) return take;
+  // it did not even fit at the price showing: the rules refuse it, and say what it needs
+  if (take.size * last * (1 / req.leverage + rate) > free * (1 + 1e-9)) return take;
+  let lo = 0;
+  let hi = take.size;
+  for (let i = 0; i < 50; i++) {
+    const mid = (lo + hi) / 2;
+    const t = core.bookTake(levels, mid, band);
+    if (t && needs(t) <= free) lo = mid;
+    else hi = mid;
+  }
+  const size = core.toStep(lo, core.rules(req.coin).step);
+  return (size > 0 && core.bookTake(levels, size, band)) || take;
 }
 /** the order was bigger than the order book within reach of the price: the exchange fills what is there and cancels the rest */
 const partly = (coin: Coin, take: core.Take, size: number) =>
@@ -491,9 +542,14 @@ export async function placeOrder(req: OrderRequest): Promise<string | null> {
   const last = priceOf(req.coin);
   // an order that trades at once (a market order, or a limit the price already reaches) goes through the order book
   const atOnce = req.type === 'market' || (req.type === 'limit' && last != null && req.price != null && (req.side === 'long' ? req.price >= last : req.price <= last));
-  const take = atOnce ? await bookFill(req.coin, req.side, req.size) : undefined;
-  const part = take != null && take.size < req.size * (1 - 1e-9);
-  const err = act(req.coin, (acc, now) => core.place(acc, part ? { ...req, size: take.size } : req, now, Date.now(), take?.price, markOf(req.coin)));
+  const levels = atOnce && req.size > 0 ? await bookSide(req.coin, req.side) : undefined;
+  const band = core.rules(req.coin).band;
+  const reach = levels && core.bookTake(levels, req.size, band);
+  const take = reach && levels ? covered(req, reach, levels, band) : reach;
+  const less = take != null && take.size < req.size * (1 - 1e-9);
+  // (the order book ran out before the balance did)
+  const part = less && reach != null && take.size >= reach.size * (1 - 1e-9);
+  const err = act(req.coin, (acc, now) => core.place(acc, less ? { ...req, size: take.size } : req, now, Date.now(), take?.price, markOf(req.coin)));
   return err ?? (part ? partly(req.coin, take, req.size) : null);
 }
 export async function closePosition(coin: Coin, share = 1): Promise<string | null> {
@@ -525,12 +581,30 @@ export function setLeverage(n: number) {
   paper.set({ leverage });
   save();
 }
+/** The order form's margin mode: cross or isolated. */
+export function setCross(on: boolean) {
+  if (on === paper.get().cross) return;
+  paper.set({ cross: on });
+  save();
+}
+/**
+ * A text of the prices the cross positions are measured by. A cross position's liquidation price and the
+ * balance free for new orders move with them: a screen that shows either reads this to follow along.
+ */
+export function useCrossPrices(): string {
+  const acc = usePaper((s) => s.acc);
+  return useStore(market, (s) => {
+    let out = '';
+    for (const p of Object.values(acc.positions)) if (p.cross) out += `${s.funding[p.coin]?.mark || s.tickers[p.coin]?.last || 0},`;
+    return out;
+  });
+}
 export function setFees(on: boolean) {
   commit({ acc: { ...paper.get().acc, fees: on }, events: [] });
 }
-/** "Get more money": another 10,000 of pretend money in the wallet, as often as it is pressed. */
-export function addFunds() {
-  commit(core.addFunds(paper.get().acc));
+/** "Get more money": more pretend money in the wallet, as often as it is asked for (10,000 when no amount is given). */
+export function addFunds(amount?: number) {
+  commit(core.addFunds(paper.get().acc, amount));
 }
 /** Start over: a fresh account with 10,000 in it (positions, orders and history are dropped). */
 export function resetAccount(start: number = core.START_BALANCE) {

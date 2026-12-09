@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { dirClass, fmtPct, fmtPrice } from '../lib/format';
 import { useTicker } from '../lib/market';
-import { fmtMoney, fmtSize, followLiqPreview, orderDraft, paper, placeOrder, previewLiq, priceOf, setDraft, setLeverage, usePaper, type LiqPreview } from '../lib/paper';
-import { available, exchangeMaxLeverage, feeRate, liqPrice, MAX_LEVERAGE, maxValue, rules, toStep, type Side } from '../lib/paperCore';
+import { fmtMoney, fmtSize, followLiqPreview, orderDraft, paper, placeOrder, previewLiq, priceOf, setCross, setDraft, setLeverage, useCrossPrices, usePaper, type LiqPreview } from '../lib/paper';
+import { available, exchangeMaxLeverage, feeRate, liqPriceNew, MAX_LEVERAGE, maxValue, rules, toStep, type Side } from '../lib/paperCore';
 import { useStore } from '../lib/store';
 import { meta, pairParts, plainName, type Coin } from '../lib/symbols';
 
@@ -30,11 +30,14 @@ const SHARES = [10, 25, 50, 75, 100];
 const LEVERS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30, 40, 50, 60, 75, 100, 125, 150, 200, 250, 300, 400, 500, 600, 750, MAX_LEVERAGE];
 const leverStop = (lev: number) => LEVERS.reduce((best, v, i) => (Math.abs(Math.log(v / lev)) < Math.abs(Math.log(LEVERS[best] / lev)) ? i : best), 0);
 
-/** The order form: market, limit or stop; size; leverage; take profit and stop loss; Buy / Sell. */
+/** The order form: market, limit or stop; size; leverage and margin mode; take profit and stop loss; Buy / Sell. */
 export function PaperTicket({ coin, onPickCoin }: { coin: Coin; onPickCoin: (c: Coin) => void }) {
   const t = useTicker(coin);
   const acc = usePaper((s) => s.acc);
   const lev = usePaper((s) => s.leverage);
+  const formCross = usePaper((s) => s.cross);
+  // (the balance free for a new order moves with the cross positions' prices)
+  useCrossPrices();
   const catching = usePaper((s) => s.catching.includes(coin));
   const [type, setType] = useState<TicketType>('market');
   const [price, setPrice] = useState('');
@@ -94,6 +97,8 @@ export function PaperTicket({ coin, onPickCoin }: { coin: Coin; onPickCoin: (c: 
 
   const last = t?.last;
   const pos = acc.positions[coin];
+  // a market keeps the margin mode of the position open in it
+  const cross = pos ? !!pos.cross : formCross;
   const typed = num(price);
   const px = type === 'market' ? last : typed;
   const amt = num(amount);
@@ -136,7 +141,7 @@ export function PaperTicket({ coin, onPickCoin }: { coin: Coin; onPickCoin: (c: 
     const at = type === 'market' ? now : typed;
     const before = paper.get().acc.fills.length;
     setSending(true);
-    const err = await placeOrder({ coin, side, type, size: unit === 'usd' ? amt / at : amt, price: type === 'market' ? undefined : typed, leverage: lev, tp: tpv, sl: slv, reduceOnly: reduce || undefined });
+    const err = await placeOrder({ coin, side, type, size: unit === 'usd' ? amt / at : amt, price: type === 'market' ? undefined : typed, leverage: lev, tp: tpv, sl: slv, reduceOnly: reduce || undefined, cross: cross || undefined });
     setSending(false);
     if (err) return setMsg({ text: err, bad: true });
     // what it really got: the average price through the order book
@@ -173,20 +178,29 @@ export function PaperTicket({ coin, onPickCoin }: { coin: Coin; onPickCoin: (c: 
   const liqEntry = type === 'market' || !(typed > 0) ? undefined : typed;
   const changeLeverage = (n: number) => {
     setLeverage(n);
-    if (!reduce) previewLiq({ coin, lev: Math.min(MAX_LEVERAGE, Math.max(1, Math.round(n) || 1)), size, entry: liqEntry });
+    if (!reduce) previewLiq({ coin, lev: Math.min(MAX_LEVERAGE, Math.max(1, Math.round(n) || 1)), size, entry: liqEntry, cross });
   };
-  liqNow.current = reduce ? null : { coin, lev, size, entry: liqEntry };
+  // …and so does switching between cross and isolated
+  const changeMode = (on: boolean) => {
+    setCross(on);
+    if (!reduce) previewLiq({ coin, lev, size, entry: liqEntry, cross: on });
+  };
+  liqNow.current = reduce ? null : { coin, lev, size, entry: liqEntry, cross };
 
   const liqOf = (side: Side) => {
     if (!(size > 0) || !px) return '—';
-    const v = liqPrice({ coin, side, size, entry: px, margin: cost, lev });
+    const v = liqPriceNew(acc, { coin, side, size, entry: px, lev, cross }, fee);
     return v > 0 ? fmtPrice(coin, v) : 'none';
   };
   // whose rules the liquidation price follows, and what happens above the exchange's own highest leverage
   const exMax = exchangeMaxLeverage(coin, value);
   const liqNote =
     (R.venue ? `Where a new position of this size would be closed by force: ${R.venue}'s own margin table and formula for ${name}, by its mark price.` : 'Where a new position of this size would be closed by force.') +
+    (cross ? ' Cross margin: your whole balance stands behind it, so the price depends on the balance and on your other cross positions, and a liquidation takes the balance.' : '') +
     (size > 0 && lev > exMax ? ` ${R.venue || 'A real exchange'} gives a position this big ${exMax}x at most; above that the margin it has to keep is scaled down to fit.` : '');
+  const modeNote = pos
+    ? `Your ${name} position is ${cross ? 'cross' : 'isolated'}. A market keeps its margin mode while a position is open in it, as on the exchanges.`
+    : null;
 
   return (
     <div className="pt-ticket">
@@ -258,8 +272,30 @@ export function PaperTicket({ coin, onPickCoin }: { coin: Coin; onPickCoin: (c: 
       </div>
 
       <div className="pt-fields b">
-        <label className="pt-field pt-lev">
-          <span>Leverage</span>
+        <div className="pt-field pt-lev">
+          <div className="pt-lev-head">
+            <span>Leverage</span>
+            <div className="seg pt-mode" role="group" aria-label="Margin mode">
+              <button
+                type="button"
+                className={cross ? 'on' : ''}
+                disabled={!!pos}
+                onClick={() => changeMode(true)}
+                title={modeNote ?? 'Cross margin, what the exchanges start with: your whole balance stands behind the position, so it is liquidated much later, and a liquidation takes the balance.'}
+              >
+                Cross
+              </button>
+              <button
+                type="button"
+                className={!cross ? 'on' : ''}
+                disabled={!!pos}
+                onClick={() => changeMode(false)}
+                title={modeNote ?? 'Isolated margin: the position has its own money (its cost) and can lose no more than that. The rest of the balance is never touched.'}
+              >
+                Isolated
+              </button>
+            </div>
+          </div>
           <div className="pt-lev-row">
             <input type="range" min={0} max={LEVERS.length - 1} step={1} value={leverStop(lev)} onChange={(e) => changeLeverage(LEVERS[+e.target.value])} aria-label="Leverage" aria-valuetext={`${lev}x`} />
             <div className="pt-input pt-lev-num">
@@ -277,7 +313,7 @@ export function PaperTicket({ coin, onPickCoin }: { coin: Coin; onPickCoin: (c: 
               <i>x</i>
             </div>
           </div>
-        </label>
+        </div>
 
         <div className="pt-two">
           <label className="pt-field">
@@ -317,7 +353,13 @@ export function PaperTicket({ coin, onPickCoin }: { coin: Coin; onPickCoin: (c: 
             {size > 0 && unit === 'usd' && <i> · {fmtSize(size)} {name}</i>}
           </dd>
         </div>
-        <div title="What is set aside from your balance for this position: the most it can lose. When the order fills at a worse price than the exchange's mark price, that difference is set aside too (exchanges call it the open loss), so the position starts with all of its room.">
+        <div
+          title={
+            cross
+              ? 'What this position takes from the balance you have free for new orders. With cross margin that is not the most it can lose: your whole balance stands behind it.'
+              : "What is set aside from your balance for this position: the most it can lose. When the order fills at a worse price than the exchange's mark price, that difference is set aside too (exchanges call it the open loss), so the position starts with all of its room."
+          }
+        >
           <dt>Cost</dt>
           <dd>
             {size > 0 && !reduce ? fmtMoney(cost) : '—'}
